@@ -157,10 +157,27 @@ def yaml_for(item):
         else: block = common + f"    type: anytls\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n"
         blocks.append(block)
     entries = "".join(f"      - {n}\n" for n in names)
+    rules = (
+        "rules:\n"
+        "  - DOMAIN-SUFFIX,local,DIRECT\n"
+        "  - IP-CIDR,127.0.0.0/8,DIRECT\n"
+        "  - IP-CIDR,172.16.0.0/12,DIRECT\n"
+        "  - IP-CIDR,192.168.0.0/16,DIRECT\n"
+        "  - IP-CIDR,10.0.0.0/8,DIRECT\n"
+        "  - IP-CIDR,100.64.0.0/10,DIRECT\n"
+        "  - IP-CIDR6,::1/128,DIRECT\n"
+        "  - IP-CIDR6,fc00::/7,DIRECT\n"
+        "  - IP-CIDR6,fe80::/10,DIRECT\n"
+        "  - IP-CIDR6,fd00::/8,DIRECT\n"
+        "  - GEOIP,LAN,DIRECT,no-resolve\n"
+        "  - GEOSITE,CN,DIRECT\n"
+        "  - GEOIP,CN,DIRECT\n"
+        "  - MATCH,选择代理节点\n"
+    )
     return ("port: 7890\nallow-lan: true\nmode: rule\nlog-level: info\nproxies:\n" + "".join(blocks) +
             "proxy-groups:\n  - name: 自动选择\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n    interval: 300\n    proxies:\n" + entries +
             "  - name: 选择代理节点\n    type: select\n    proxies:\n      - 自动选择\n      - DIRECT\n" + entries +
-            "rules:\n  - GEOIP,LAN,DIRECT\n  - GEOIP,CN,DIRECT\n  - MATCH,选择代理节点\n")
+            rules)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
