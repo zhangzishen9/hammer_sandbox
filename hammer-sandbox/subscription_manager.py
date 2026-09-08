@@ -157,8 +157,52 @@ def yaml_for(item):
         else: block = common + f"    type: anytls\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n"
         blocks.append(block)
     entries = "".join(f"      - {n}\n" for n in names)
+    proxy_groups = (
+        "proxy-groups:\n"
+        "  - name: 选择代理节点\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - 自动选择\n"
+        "      - DIRECT\n" + entries +
+        "  - name: 自动选择\n"
+        "    type: url-test\n"
+        "    url: https://www.gstatic.com/generate_204\n"
+        "    interval: 300\n"
+        "    proxies:\n" + entries +
+        "  - name: 🤖 OpenAI\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - 选择代理节点\n"
+        "      - 自动选择\n"
+        "      - DIRECT\n" + entries +
+        "  - name: ♊ Google Gemini\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - 选择代理节点\n"
+        "      - 自动选择\n"
+        "      - DIRECT\n" + entries +
+        "  - name: 🎮 Steam\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - DIRECT\n"
+        "      - 选择代理节点\n"
+        "      - 自动选择\n" + entries +
+        "  - name: 🇨🇳 国内网站\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - DIRECT\n"
+        "      - 选择代理节点\n"
+        "  - name: 🐟 漏网之鱼\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - 选择代理节点\n"
+        "      - 自动选择\n"
+        "      - DIRECT\n" + entries
+    )
+
     rules = (
         "rules:\n"
+        "  # 本地与局域网\n"
         "  - DOMAIN-SUFFIX,local,DIRECT\n"
         "  - IP-CIDR,127.0.0.0/8,DIRECT\n"
         "  - IP-CIDR,172.16.0.0/12,DIRECT\n"
@@ -169,15 +213,55 @@ def yaml_for(item):
         "  - IP-CIDR6,fc00::/7,DIRECT\n"
         "  - IP-CIDR6,fe80::/10,DIRECT\n"
         "  - IP-CIDR6,fd00::/8,DIRECT\n"
-        "  - GEOIP,LAN,DIRECT,no-resolve\n"
-        "  - GEOSITE,CN,DIRECT\n"
-        "  - GEOIP,CN,DIRECT\n"
-        "  - MATCH,选择代理节点\n"
+        "  - GEOIP,LAN,DIRECT,no-resolve\n\n"
+        "  # 1. 游戏与 Steam (重点：CDN与下载走直连，商店与社区可自选)\n"
+        "  - DOMAIN-SUFFIX,steamserver.net,DIRECT\n"
+        "  - DOMAIN-SUFFIX,steambroadcast.akamaized.net,DIRECT\n"
+        "  - DOMAIN-SUFFIX,steamvideo.akamaized.net,DIRECT\n"
+        "  - DOMAIN-SUFFIX,steamusercontent-a.akamaihd.net,DIRECT\n"
+        "  - DOMAIN-SUFFIX,steamcontent.com,DIRECT\n"
+        "  - DOMAIN-SUFFIX,steamstatic.com,DIRECT\n"
+        "  - DOMAIN,csgo.wmsj.cn,DIRECT\n"
+        "  - DOMAIN,dota2.wmsj.cn,DIRECT\n"
+        "  - GEOSITE,steam@cn,DIRECT\n"
+        "  - GEOSITE,steam,🎮 Steam\n\n"
+        "  # 2. AI 服务 (ChatGPT / OpenAI)\n"
+        "  - DOMAIN-SUFFIX,chatgpt.com,🤖 OpenAI\n"
+        "  - DOMAIN-SUFFIX,oaistatic.com,🤖 OpenAI\n"
+        "  - DOMAIN-SUFFIX,oaiusercontent.com,🤖 OpenAI\n"
+        "  - DOMAIN-SUFFIX,openai.com,🤖 OpenAI\n"
+        "  - DOMAIN-SUFFIX,sora.com,🤖 OpenAI\n"
+        "  - GEOSITE,openai,🤖 OpenAI\n\n"
+        "  # 3. Google Gemini 与 Bard\n"
+        "  - DOMAIN-SUFFIX,gemini.google.com,♊ Google Gemini\n"
+        "  - DOMAIN-SUFFIX,bard.google.com,♊ Google Gemini\n"
+        "  - DOMAIN-SUFFIX,deepmind.com,♊ Google Gemini\n"
+        "  - DOMAIN-SUFFIX,deepmind.google,♊ Google Gemini\n"
+        "  - DOMAIN-SUFFIX,generativeai.google,♊ Google Gemini\n"
+        "  - DOMAIN-SUFFIX,proactivebackend-pa.googleapis.com,♊ Google Gemini\n\n"
+        "  # 4. 国内知名网站/常用服务直连 (百度、阿里/淘宝、腾讯/微信、Bilibili、网易等)\n"
+        "  - DOMAIN-SUFFIX,baidu.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,bdimg.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,bdstatic.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,taobao.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,tbcdn.cn,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,tmall.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,alicdn.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,alipay.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,qq.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,tencent.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,weixin.qq.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,bilibili.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,hdslb.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,163.com,🇨🇳 国内网站\n"
+        "  - DOMAIN-SUFFIX,jd.com,🇨🇳 国内网站\n"
+        "  - GEOSITE,CN,🇨🇳 国内网站\n"
+        "  - GEOIP,CN,🇨🇳 国内网站\n\n"
+        "  # 5. 兜底与其余流量\n"
+        "  - MATCH,🐟 漏网之鱼\n"
     )
     return ("port: 7890\nallow-lan: true\nmode: rule\nlog-level: info\nproxies:\n" + "".join(blocks) +
-            "proxy-groups:\n  - name: 自动选择\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n    interval: 300\n    proxies:\n" + entries +
-            "  - name: 选择代理节点\n    type: select\n    proxies:\n      - 自动选择\n      - DIRECT\n" + entries +
-            rules)
+            proxy_groups + rules)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
