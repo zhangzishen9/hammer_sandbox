@@ -252,7 +252,7 @@ update_config_with_warp() {
     jq '.outbounds = [.outbounds[] | select((.tag == "Warp-Pool" or (.tag | startswith("warp-"))) | not)]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     # 清理旧域名分流规则
-    jq 'del(.route.rules[] | select(.domain?))' \
+    jq 'del(.route.rules[] | select(.domain? or .domain_suffix?))' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     # 3. 合并 WARP endpoints
@@ -274,10 +274,10 @@ update_config_with_warp() {
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     if [[ -n "$warp_domains" ]]; then
-        # 存在分流域名：仅指定的域名分流走 Warp-Pool，其他所有流量由于 final:"direct" 自动走 VPS 原生直连
+        # 存在分流域名：指定域名及后缀走 Warp-Pool，其他所有流量由于 final:"direct" 自动走 VPS 原生直连
         local domain_json=$(echo "$warp_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
         jq --argjson domains "$domain_json" \
-           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
+           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     else
         # 留空未配置分流域名：设置全局入站走 Warp-Pool
