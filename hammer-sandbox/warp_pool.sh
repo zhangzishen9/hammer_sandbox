@@ -69,39 +69,70 @@ register_warp_account() {
     echo "${priv_key}|${ip6}|${res}"
 }
 
-# 生成 N 个 WARP Endpoint 节点 (sing-box 1.13+ WireGuard Endpoint 格式)
-# WireGuard Endpoint 的 tag 可直接作为 outbound 使用
-# 注意: 标准 sing-box 不含 psiphon outbound，统一使用纯 WireGuard
+# 生成 WARP Endpoint (sing-box 1.13+ WireGuard Endpoint 格式)
+# 内部单路 WARP 出口，专用于分流指定的网站/域名
 generate_warp_pool() {
-    local pool_size=$1
-    local country=$2
-    log_info "正在申请 $pool_size 个全新的 Cloudflare 账号..."
-    [[ -n "$country" ]] && log_info "已开启 [全球通模式]：指定出口国家为 $country (注: 需 psiphon 编译版才生效，当前使用原生WARP)"
+    local pool_size=${1:-1}
+    log_info "正在向 Cloudflare 申请全新 WARP 凭据..."
 
     jq -n '[]' > "$WARP_POOL_CONF"
 
-    for i in $(seq 1 $pool_size); do
-        acc_info=$(register_warp_account)
-        [[ $? -ne 0 ]] && continue
+    acc_info=$(register_warp_account)
+    if [[ $? -ne 0 || -z "$acc_info" ]]; then
+        log_error "Cloudflare 凭据获取失败"
+        return 1
+    fi
 
-        priv=$(echo $acc_info | cut -d'|' -f1)
-        ip6=$(echo $acc_info | cut -d'|' -f2)
-        res=$(echo $acc_info | cut -d'|' -f3)
+    priv=$(echo "$acc_info" | cut -d'|' -f1)
+    ip6=$(echo "$acc_info" | cut -d'|' -f2)
+    res=$(echo "$acc_info" | cut -d'|' -f3)
 
-        # 统一使用纯 WireGuard endpoint (tag 可直接当 outbound 用)
-        jq --arg priv "$priv" --arg ip6 "$ip6" --argjson res "$res" \
-           --arg tag "warp-pool-$i" \
-           '. += [
-             {
-               type:"wireguard",
-               tag:$tag,
-               address:["172.16.0.2/32",($ip6+"/128")],
-               private_key:$priv,
-               peers:[{address:"engage.cloudflareclient.com",port:2408,public_key:"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",reserved:$res,allowed_ips:["0.0.0.0/0","::/0"]}],
-               mtu:1280
-             }
-           ]' "$WARP_POOL_CONF" > "${WARP_POOL_CONF}.tmp" && mv "${WARP_POOL_CONF}.tmp" "$WARP_POOL_CONF"
+    # 统一使用纯 WireGuard endpoint: warp-pool-1
+    jq --arg priv "$priv" --arg ip6 "$ip6" --argjson res "$res" \
+       --arg tag "warp-pool-1" \
+       '. += [
+         {
+           type:"wireguard",
+           tag:$tag,
+           address:["172.16.0.2/32",($ip6+"/128")],
+           private_key:$priv,
+           peers:[{address:"engage.cloudflareclient.com",port:2408,public_key:"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",reserved:$res,allowed_ips:["0.0.0.0/0","::/0"]}],
+           mtu:1280
+         }
+       ]' "$WARP_POOL_CONF" > "${WARP_POOL_CONF}.tmp" && mv "${WARP_POOL_CONF}.tmp" "$WARP_POOL_CONF"
 
-        log_info "节点 warp-pool-$i 注册成功。"
-    done
+    log_info "WARP 出口凭据注册成功。"
 }
+
+# 检测当前 WARP 出口 IP 与可用性
+check_warp_health() {
+    local mixed_port=$(grep '^MIXED=' /etc/hammer-sb/ports.conf 2>/dev/null | cut -d= -f2)
+    local sb_conf="/etc/hammer-sb/config.json"
+    if [[ -z "$mixed_port" || ! -f "$sb_conf" ]]; then
+        echo -e "${red}错误: 未找到本地 mixed 代理或 sing-box 配置文件${plain}"
+        return 1
+    fi
+
+    echo -e "${yellow}正在检测 WARP 出口连通性与 IP 状态...${plain}"
+    local direct_ip=$(curl -s4m3 https://api.ipify.org 2>/dev/null)
+    local warp_v6=$(jq -r '.[0].address[1] // empty' /etc/hammer-sb/warp_pool.json 2>/dev/null)
+    echo -e "VPS原生出口IP:   ${green}${direct_ip:-检测超时}${plain}"
+    echo -e "WARP内部出口IPv6: ${yellow}${warp_v6:-未获取}${plain}"
+
+    # 验证分流目标（例如 gemini.google.com）走 WARP 的连通性
+    local trace_out=$(curl -s4m6 -x http://127.0.0.1:$mixed_port https://gemini.google.com/ -I 2>&1)
+    if echo "$trace_out" | grep -qi "HTTP/"; then
+        echo -e "分流目标连通性:   ${green}正常 (WARP 分流通道畅通)${plain}"
+    else
+        echo -e "分流目标连通性:   ${red}连接超时/失败 (WARP 网络可能受阻)${plain}"
+    fi
+
+    # Netflix 检测
+    local nf=$(curl -s4m5 -x http://127.0.0.1:$mixed_port https://www.netflix.com/title/80018499 2>/dev/null | head -n1)
+    if [[ -n "$nf" ]]; then
+        echo -e "流媒体 Netflix:   ${green}已解锁${plain}"
+    else
+        echo -e "流媒体 Netflix:   ${yellow}未解锁/受限${plain}"
+    fi
+}
+

@@ -217,22 +217,14 @@ EOF
     [[ "$c_addr" != "$pub_ip" ]] && echo -e "客户端地址映射: ${yellow}${c_addr}${plain} (公网IP: ${pub_ip})"
 }
 
-# WARP 池创建后，更新内部 WARP outbounds 和路由；不暴露逐路公网节点。
+# WARP 出口配置更新：更新内部 WARP endpoint 和路由规则（支持按域名精准分流）
 update_config_with_warp() {
-    local pool_size=$1
-    local country=$2
     local config="/etc/hammer-sb/config.json"
     local base="/etc/hammer-sb/base_config.json"
 
     if [[ ! -f "$config" ]]; then
         log_error "请先通过选项3初始化五协议配置。"
         return 1
-    fi
-
-    # 读取域名配置
-    local warp_domains=""
-    if [[ -f "$DOMAIN_CONF" ]]; then
-        warp_domains=$(cat "$DOMAIN_CONF" | tr -d '\n')
     fi
 
     # 0. 询问域名分流策略
@@ -245,23 +237,21 @@ update_config_with_warp() {
     else
         echo ""
         echo -e "${yellow}域名分流配置 (哪些域名走 WARP，其余直连):${plain}"
-        read -p "输入分流域名，多个用逗号分隔 (如 google.com,openai.com, 留空则全部走WARP): " warp_domains
+        read -p "输入分流域名，多个用逗号分隔 (如 gemini.google.com,openai.com, 留空则全部走WARP): " warp_domains
     fi
     echo "$warp_domains" > "$DOMAIN_CONF"
 
-    # 1. 注册 WARP 池
-    generate_warp_pool "$pool_size" "$country"
+    # 1. 注册/生成单路 WARP 出口凭证
+    generate_warp_pool 1
 
     # 检查 WARP 池是否有效
     local pool_len=$(jq 'length' /etc/hammer-sb/warp_pool.json 2>/dev/null || echo 0)
     if [[ "$pool_len" -eq 0 ]]; then
-        log_error "WARP 池注册失败，配置未更新。"
+        log_error "WARP 凭据生成失败，配置未更新。"
         return 1
     fi
 
     # 2. 清理旧的 WARP 相关配置 (endpoints + outbounds + inbounds + rules)
-    # 用分步清理避免 jq 类型错误
-    # 清理 endpoints
     if jq -e '.endpoints' "$config" >/dev/null 2>&1; then
         jq 'del(.endpoints[] | select(.tag | startswith("warp-pool-") or startswith("warp-wg-")))' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
@@ -269,19 +259,12 @@ update_config_with_warp() {
     # 清理 outbounds
     jq 'del(.outbounds[] | select(.tag | startswith("warp-pool-") or startswith("warp-wg-") or .tag == "Warp-Pool"))' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-    # 清理 inbounds
-    jq 'del(.inbounds[] | select(.tag | startswith("in-warp")))' \
-       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-    # 清理 route rules
-    jq 'del(.route.rules[] | select((.inbound // []) | type == "array" and any(startswith("in-warp"))))' \
-       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-    jq 'del(.route.rules[] | select(.outbound == "Warp-Pool" and (.inbound // []) == ["in-vl","in-vm","in-hy","in-tc","in-an"]))' \
+    # 清理旧域名分流规则
+    jq 'del(.route.rules[] | select(.domain?))' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
-    # 3. 合并 WARP endpoints (纯 WireGuard，全部放 endpoints)
+    # 3. 合并 WARP endpoints
     local wg_endpoints=$(cat /etc/hammer-sb/warp_pool.json)
-
-    # 添加 endpoints (如果不存在则创建数组)
     if jq -e '.endpoints' "$config" >/dev/null 2>&1; then
         jq --argjson eps "$wg_endpoints" \
            '.endpoints += $eps' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
@@ -290,46 +273,47 @@ update_config_with_warp() {
            '. + {endpoints:$eps}' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     fi
 
-    # 5. 添加 Warp-Pool selector outbound
-    local pool_tags=$(for i in $(seq 1 $pool_size); do echo "\"warp-pool-$i\""; done | paste -sd, -)
-    jq --argjson pts "[${pool_tags}]" \
-       '.outbounds += [{type:"selector",tag:"Warp-Pool",outbounds:$pts}]' \
+    # 4. 添加 Warp-Pool selector outbound
+    jq '.outbounds += [{type:"selector",tag:"Warp-Pool",outbounds:["warp-pool-1"]}]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
-    # 5. 更新路由: 5 协议入站 + mixed → Warp-Pool
-    jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
-       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-    jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "Warp-Pool"' \
-       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-
-    # 6. 域名分流规则 → Warp-Pool
+    # 5. 更新路由分流规则 (关键：有域名时默认入站走 direct，仅匹配域名走 Warp-Pool；无域名时才全局走 Warp-Pool)
     if [[ -n "$warp_domains" ]]; then
+        # 存在分流域名：5 协议入站保持直连 direct
+        jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "direct"' \
+           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+        jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "direct"' \
+           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+
+        # 追加指定的域名分流规则走 Warp-Pool
         local domain_json=$(echo "$warp_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
-        # 删除旧域名规则再添加新的
-        jq 'del(.route.rules[] | select(.domain?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
         jq --argjson domains "$domain_json" \
            '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+    else
+        # 留空未配置分流域名：全局所有入站走 Warp-Pool
+        jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
+           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+        jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "Warp-Pool"' \
+           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     fi
 
-    # 8. 同步 base_config
+    # 6. 同步 base_config
     cp "$config" "$base"
 
-    # 9. 验证并启动
+    # 7. 验证并启动
     if $SB_BINARY_PATH check -c "$config" 2>/dev/null; then
         if systemctl is-active --quiet hammer-sb 2>/dev/null; then
             systemctl reload hammer-sb
         else
             systemctl start hammer-sb
         fi
-        log_info "WARP 池已添加，配置已生效！"
+        log_info "WARP 出口已更新，分流配置已生效！"
     else
         log_error "配置验证失败，请检查。"
         $SB_BINARY_PATH check -c "$config"
         return 1
     fi
-
-    log_info "WARP 内部出口池已更新（未创建独立公网节点）。"
 }
 
 # 静默配置重生成 (从 protocols.conf 读取状态，无交互)

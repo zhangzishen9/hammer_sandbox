@@ -77,9 +77,6 @@ show_status() {
                     jq --arg port "$mixed_port" \
                        '.inbounds += [{type:"mixed",tag:"in-mixed",listen:"127.0.0.1",listen_port:($port|tonumber)}]' \
                        "$sb_conf" > "${sb_conf}.tmp" && mv "${sb_conf}.tmp" "$sb_conf"
-                    jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
-                       "$sb_conf" > "${sb_conf}.tmp" && mv "${sb_conf}.tmp" "$sb_conf"
-                    jq '.route.rules += [{inbound:["in-mixed"],outbound:"Warp-Pool"}]' "$sb_conf" > "${sb_conf}.tmp" && mv "${sb_conf}.tmp" "$sb_conf"
                     echo "MIXED=$mixed_port" >> /etc/hammer-sb/ports.conf
                     systemctl reload hammer-sb 2>/dev/null
                     sleep 1
@@ -88,8 +85,8 @@ show_status() {
             fi
             local warp_ip_info=""
             [[ -n "$warp_exit_ip" ]] && warp_ip_info="  出口IP:${green}${warp_exit_ip}${plain}"
-            echo -e "  WARP分流:      ${warp_split_st}  域名:${yellow}${warp_domains:-未配置}${plain}"
-            echo -e "  WARP出口池:    ${green}${has_warp}路${plain}${warp_ip_info}"
+            echo -e "  WARP分流:      ${warp_split_st}  域名:${yellow}${warp_domains:-全部走WARP}${plain}"
+            echo -e "  WARP分流状态:  ${green}已启用${plain}${warp_ip_info}"
         else
             echo -e "  WARP:          ${red}未创建${plain}"
         fi
@@ -243,7 +240,7 @@ menu_proto() {
 menu_warp() {
     while true; do
         clear
-        echo -e "${blue}==================== WARP 管理 ====================${plain}"
+        echo -e "${blue}==================== WARP 分流管理 ====================${plain}"
         local sb_conf="/etc/hammer-sb/config.json"
         local has_warp=0
         [[ -f "$sb_conf" ]] && has_warp=$(jq -r '[.endpoints[]? | select(.type=="wireguard")] | length' "$sb_conf" 2>/dev/null || echo 0)
@@ -251,65 +248,59 @@ menu_warp() {
         [[ -f "/etc/hammer-sb/warp_domains.conf" ]] && warp_domains=$(cat /etc/hammer-sb/warp_domains.conf | tr -d '\n')
         if [[ "$has_warp" -gt 0 ]]; then
             local warp_split_st="${green}已开启${plain}"
-            [[ -z "$warp_domains" ]] && warp_split_st="${red}未配置域名${plain}"
-            echo -e "WARP分流: ${warp_split_st}  域名: ${yellow}${warp_domains:-无}${plain}"
-            echo -e "WARP出口池: ${green}${has_warp}路${plain}（仅内部使用）"
+            [[ -z "$warp_domains" ]] && warp_split_st="${yellow}全局全部走WARP${plain}"
+            echo -e "WARP状态:   ${green}已启用 (单路分流)${plain}"
+            echo -e "分流域名:   ${yellow}${warp_domains:-全部走WARP}${plain}"
         else
-            echo -e "WARP: ${red}未创建${plain}"
+            echo -e "WARP状态:   ${red}未开启${plain}"
         fi
         echo -e "${blue}--------------------------------------------------${plain}"
-        echo -e "${yellow} 1.${plain} WARP 分流开关/域名配置"
-        echo -e "${yellow} 2.${plain} WARP 内部出口池管理 (创建/增减)"
-        echo -e "${yellow} 3.${plain} 触发 WARP IP 旋转"
-        echo -e "${yellow} 4.${plain} 查看 WARP 出口 IP / 解锁状态"
+        echo -e "${yellow} 1.${plain} 配置分流域名 (指定域名走WARP，其余直连)"
+        echo -e "${yellow} 2.${plain} 重新安装/开启 WARP"
+        echo -e "${yellow} 3.${plain} 更换 WARP 出口 IP"
+        echo -e "${yellow} 4.${plain} 检测当前 WARP 出口连通性与 IP 状态"
         echo -e "${yellow} 0.${plain} 返回上层"
         read -p "请选择: " c
         case $c in
             1) # 分流配置
-               echo -e "当前分流域名: ${yellow}${warp_domains:-未配置}${plain}"
-               echo -e "留空则全部流量走WARP，配置域名后仅指定域名走WARP其余直连"
-               read -p "输入分流域名 (多个逗号分隔, 留空取消): " new_domains
-               if [[ -n "$new_domains" ]]; then
-                   echo "$new_domains" > /etc/hammer-sb/warp_domains.conf
-                   local config="/etc/hammer-sb/config.json"
-                   if [[ -f "$config" ]]; then
-                       jq 'del(.route.rules[] | select(.domain?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                       local domain_json=$(echo "$new_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
-                       local ob="direct"
-                       [[ "$has_warp" -gt 0 ]] && ob="Warp-Pool"
-                       jq --argjson domains "$domain_json" --arg ob "$ob" \
-                          '.route.rules += [{domain:$domains,outbound:$ob}]' \
+               echo -e "当前分流域名: ${yellow}${warp_domains:-全部走WARP}${plain}"
+               echo -e "留空回车则全部流量走WARP，输入域名后仅指定域名走WARP其余VPS直连"
+               read -p "输入分流域名 (多个逗号分隔, 如 gemini.google.com,openai.com): " new_domains
+               echo "$new_domains" > /etc/hammer-sb/warp_domains.conf
+               local config="/etc/hammer-sb/config.json"
+               if [[ -f "$config" && "$has_warp" -gt 0 ]]; then
+                   # 清理旧域名分流规则
+                   jq 'del(.route.rules[] | select(.domain?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                   if [[ -n "$new_domains" ]]; then
+                       # 有指定域名：入站默认直连 direct，指定域名进 Warp-Pool
+                       jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "direct"' \
                           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                       if [[ "$has_warp" -gt 0 ]]; then
-                           jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
-                              "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                       fi
-                       systemctl reload hammer-sb 2>/dev/null || systemctl start hammer-sb
-                       log_info "分流域名已更新。"
-                   fi
-               fi
-               read -p "按回车继续..." ;;
-            2) # WARP 内部出口池
-               read -p "输入WARP路数 (1-10, 默认3): " ps; ps=${ps:-3}
-               read -p "指定出口国家 (如 US/JP/SG, 留空原生WARP): " psc
-               update_config_with_warp $ps "$psc"
-               read -p "按回车继续..." ;;
-            3) bash ./warp_rotate.sh; read -p "已旋转...按回车继续..." ;;
-            4) # 查看出口 IP
-               local mixed_port=$(grep '^MIXED=' /etc/hammer-sb/ports.conf 2>/dev/null | cut -d= -f2)
-               if [[ -n "$mixed_port" ]] && systemctl is-active --quiet hammer-sb 2>/dev/null; then
-                   local exit_ip=$(curl -s4m3 -x http://127.0.0.1:$mixed_port https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -oP 'ip=\K[0-9.]+')
-                   echo -e "WARP出口IP: ${green}${exit_ip:-检测失败}${plain}"
-                   # Netflix 解锁检测
-                   local nf=$(curl -s4m3 -x http://127.0.0.1:$mixed_port https://www.netflix.com/title/80018499 2>/dev/null | head -1)
-                   if [[ -n "$nf" ]]; then
-                       echo -e "Netflix: ${green}已解锁${plain}"
+                       jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "direct"' \
+                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                       local domain_json=$(echo "$new_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
+                       jq --argjson domains "$domain_json" \
+                          '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
+                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
                    else
-                       echo -e "Netflix: ${red}未解锁${plain}"
+                       # 留空：全局走 Warp-Pool
+                       jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
+                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                       jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "Warp-Pool"' \
+                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
                    fi
-               else
-                   echo -e "${red}WARP 未运行或 mixed 代理未配置${plain}"
+                   cp "$config" /etc/hammer-sb/base_config.json
+                   systemctl reload hammer-sb 2>/dev/null || systemctl start hammer-sb
+                   log_info "分流域名已更新并生效！"
                fi
+               read -p "按回车继续..." ;;
+            2) # 重新开通/安装单路 WARP
+               update_config_with_warp
+               read -p "按回车继续..." ;;
+            3) # 更换 IP
+               bash ./warp_rotate.sh
+               read -p "按回车继续..." ;;
+            4) # 检测状态
+               check_warp_health
                read -p "按回车继续..." ;;
             0) return ;;
         esac
