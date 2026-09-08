@@ -221,6 +221,7 @@ update_config_with_warp() {
 
     # 0. 询问域名分流策略
     local warp_domains=""
+    local pkg_rec="openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,google.com,googleapis.com,googleusercontent.com,gstatic.com,gemini.google.com,bard.google.com,generativeai.google,proactivebackend-pa.googleapis.com,alkalimakersuite-pa.clients6.google.com,anthropic.com,claude.ai,netflix.com,netflix.net,nflximg.net,nflxvideo.net,disneyplus.com,spotify.com"
     if [[ -f "$DOMAIN_CONF" ]]; then
         warp_domains=$(cat "$DOMAIN_CONF" | tr -d '\n')
         echo -e "当前分流域名: ${yellow}${warp_domains}${plain}"
@@ -228,8 +229,18 @@ update_config_with_warp() {
         [[ -n "$new_domains" ]] && warp_domains="$new_domains"
     else
         echo ""
-        echo -e "${yellow}域名分流配置 (哪些域名走 WARP，其余直连):${plain}"
-        read -p "输入分流域名，多个用逗号分隔 (如 gemini.google.com,openai.com, 留空则全部走WARP): " warp_domains
+        echo -e "${yellow}WARP 域名分流策略 (哪些域名走 WARP 出口，其余原生直连):${plain}"
+        echo -e "  [回车直接确认]: 自动应用【全套 AI + 流媒体预设】(OpenAI/ChatGPT + Gemini + Claude + Netflix/Disney+)"
+        echo -e "  [输入 custom]: 输入自定义域名 (如 openai.com,gemini.google.com)"
+        echo -e "  [输入 all]: 全局所有流量走 WARP"
+        read -p "请选择 (直接回车应用推荐预设): " domain_choice
+        if [[ -z "$domain_choice" ]]; then
+            warp_domains="$pkg_rec"
+        elif [[ "$domain_choice" == "all" ]]; then
+            warp_domains=""
+        else
+            warp_domains="$domain_choice"
+        fi
     fi
     echo "$warp_domains" > "$DOMAIN_CONF"
 

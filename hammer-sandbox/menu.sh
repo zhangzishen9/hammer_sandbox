@@ -269,31 +269,8 @@ menu_warp() {
         echo -e "${yellow} 0.${plain} 返回上层"
         read -p "请选择: " c
         case $c in
-            1) # 分流配置
-               echo -e "当前分流域名: ${yellow}${warp_domains:-全部走WARP}${plain}"
-               echo -e "留空回车则全部流量走WARP，输入域名后仅指定域名走WARP其余VPS直连"
-               read -p "输入分流域名 (多个逗号分隔, 如 gemini.google.com,openai.com): " new_domains
-               echo "$new_domains" > /etc/hammer-sb/warp_domains.conf
-               local config="/etc/hammer-sb/config.json"
-               if [[ -f "$config" && "$has_warp" -gt 0 ]]; then
-                    # 清理旧域名分流规则与旧入站规则
-                    jq 'del(.route.rules[] | select(.domain? or .domain_suffix? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                    if [[ -n "$new_domains" ]]; then
-                        # 有指定域名：指定域名及后缀走 Warp-Pool，同时包含 cloudflare-dns.com
-                        local domain_json=$(echo "$new_domains,cloudflare-dns.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
-                        jq --argjson domains "$domain_json" \
-                           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
-                           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                    else
-                        # 留空：所有入站流量走 Warp-Pool
-                        jq '.route.rules += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an","in-mixed"],outbound:"Warp-Pool"}]' \
-                           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                    fi
-                    cp "$config" /etc/hammer-sb/base_config.json
-                   systemctl reload hammer-sb 2>/dev/null || systemctl start hammer-sb
-                   log_info "分流域名已更新并生效！"
-               fi
-               read -p "按回车继续..." ;;
+            1) # 分流配置二级菜单
+               menu_warp_domains ;;
             2) # 重新开通/安装单路 WARP
                update_config_with_warp
                read -p "按回车继续..." ;;
@@ -307,6 +284,88 @@ menu_warp() {
                disable_warp
                read -p "按回车继续..." ;;
             0) return ;;
+        esac
+    done
+}
+
+# WARP 规则热更新辅助函数
+apply_warp_domains() {
+    local domains="$1"
+    echo "$domains" > /etc/hammer-sb/warp_domains.conf
+    local config="/etc/hammer-sb/config.json"
+    if [[ -f "$config" ]]; then
+        jq 'del(.route.rules[] | select(.domain? or .domain_suffix? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+        if [[ -n "$domains" ]]; then
+            local domain_json=$(echo "$domains,cloudflare-dns.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
+            jq --argjson domains "$domain_json" \
+               '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
+               "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+        else
+            jq '.route.rules += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an","in-mixed"],outbound:"Warp-Pool"}]' \
+               "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+        fi
+        cp "$config" /etc/hammer-sb/base_config.json
+        systemctl reload hammer-sb 2>/dev/null || systemctl start hammer-sb
+        log_info "分流规则已更新并热重载生效！"
+    fi
+}
+
+# ==================== WARP 域名分流二级菜单 ====================
+menu_warp_domains() {
+    # 常用预设模板
+    local pkg_ai="openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,google.com,googleapis.com,googleusercontent.com,gstatic.com,gemini.google.com,bard.google.com,generativeai.google,proactivebackend-pa.googleapis.com,alkalimakersuite-pa.clients6.google.com,anthropic.com,claude.ai"
+    local pkg_media="netflix.com,netflix.net,nflximg.net,nflxvideo.net,nflxso.net,nflxext.com,disneyplus.com,disney-portal.my.onetrust.com,dssott.com,spotify.com,tiktok.com,byteoversea.com,ibytedtos.com"
+    local pkg_rec="${pkg_ai},${pkg_media}"
+
+    while true; do
+        clear
+        local current_domains=""
+        [[ -f "/etc/hammer-sb/warp_domains.conf" ]] && current_domains=$(cat /etc/hammer-sb/warp_domains.conf | tr -d '\n')
+        echo -e "${blue}==================== WARP 域名分流策略 ====================${plain}"
+        echo -e "当前分流规则: ${yellow}${current_domains:-全部流量走 WARP}${plain}"
+        echo -e "${blue}------------------------------------------------------------${plain}"
+        echo -e "${yellow} 1.${plain} 一键应用【标准全能预设】(OpenAI+Gemini+Claude+Netflix+Disney+Spotify)"
+        echo -e "${yellow} 2.${plain} 一键应用【AI 专属预设】(OpenAI/ChatGPT + Google/Gemini + Claude)"
+        echo -e "${yellow} 3.${plain} 一键应用【流媒体预设】(Netflix + Disney+ + Spotify + TikTok)"
+        echo -e "${yellow} 4.${plain} 手动追加自定义域名 (在当前规则后增加)"
+        echo -e "${yellow} 5.${plain} 手动完全重写分流域名"
+        echo -e "${yellow} 6.${plain} 清空分流规则 (全部流量走 WARP)"
+        echo -e "${yellow} 0.${plain} 返回上层"
+        echo -e "${blue}------------------------------------------------------------${plain}"
+        read -p "请选择: " opt
+        case $opt in
+            1)
+                apply_warp_domains "$pkg_rec"
+                read -p "已成功应用标准全能预设，按回车继续..." ;;
+            2)
+                apply_warp_domains "$pkg_ai"
+                read -p "已成功应用 AI 专属预设，按回车继续..." ;;
+            3)
+                apply_warp_domains "$pkg_media"
+                read -p "已成功应用流媒体预设，按回车继续..." ;;
+            4)
+                echo -e "当前分流域名: ${yellow}${current_domains}${plain}"
+                read -p "请输入要追加的域名 (多个用逗号隔开): " add_domains
+                if [[ -n "$add_domains" ]]; then
+                    local merged=""
+                    if [[ -n "$current_domains" ]]; then
+                        merged="${current_domains},${add_domains}"
+                    else
+                        merged="${add_domains}"
+                    fi
+                    apply_warp_domains "$merged"
+                    read -p "已成功追加分流域名，按回车继续..."
+                fi ;;
+            5)
+                echo -e "当前分流域名: ${yellow}${current_domains}${plain}"
+                read -p "请输入完整分流域名 (多个逗号隔开, 留空则全部走WARP): " new_all
+                apply_warp_domains "$new_all"
+                read -p "分流规则已更新，按回车继续..." ;;
+            6)
+                apply_warp_domains ""
+                read -p "已设置为全局流量走 WARP，按回车继续..." ;;
+            0)
+                return ;;
         esac
     done
 }
