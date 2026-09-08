@@ -259,6 +259,7 @@ menu_warp() {
         echo -e "${yellow} 2.${plain} 重新安装/开启 WARP"
         echo -e "${yellow} 3.${plain} 更换 WARP 出口 IP"
         echo -e "${yellow} 4.${plain} 检测当前 WARP 出口连通性与 IP 状态"
+        echo -e "${yellow} 5.${plain} 彻底关闭/移除 WARP (恢复纯 VPS 原生直连)"
         echo -e "${yellow} 0.${plain} 返回上层"
         read -p "请选择: " c
         case $c in
@@ -269,26 +270,20 @@ menu_warp() {
                echo "$new_domains" > /etc/hammer-sb/warp_domains.conf
                local config="/etc/hammer-sb/config.json"
                if [[ -f "$config" && "$has_warp" -gt 0 ]]; then
-                   # 清理旧域名分流规则
-                   jq 'del(.route.rules[] | select(.domain?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                   if [[ -n "$new_domains" ]]; then
-                       # 有指定域名：入站默认直连 direct，指定域名进 Warp-Pool
-                       jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "direct"' \
-                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                       jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "direct"' \
-                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                       local domain_json=$(echo "$new_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
-                       jq --argjson domains "$domain_json" \
-                          '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
-                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                   else
-                       # 留空：全局走 Warp-Pool
-                       jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
-                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                       jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "Warp-Pool"' \
-                          "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-                   fi
-                   cp "$config" /etc/hammer-sb/base_config.json
+                    # 清理旧域名分流规则与旧入站规则
+                    jq 'del(.route.rules[] | select(.domain? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                    if [[ -n "$new_domains" ]]; then
+                        # 有指定域名：仅指定域名走 Warp-Pool，其余流量依靠 final:direct 走原生直连
+                        local domain_json=$(echo "$new_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
+                        jq --argjson domains "$domain_json" \
+                           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
+                           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                    else
+                        # 留空：所有入站流量走 Warp-Pool
+                        jq '.route.rules += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an","in-mixed"],outbound:"Warp-Pool"}]' \
+                           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                    fi
+                    cp "$config" /etc/hammer-sb/base_config.json
                    systemctl reload hammer-sb 2>/dev/null || systemctl start hammer-sb
                    log_info "分流域名已更新并生效！"
                fi
@@ -301,6 +296,9 @@ menu_warp() {
                read -p "按回车继续..." ;;
             4) # 检测状态
                check_warp_health
+               read -p "按回车继续..." ;;
+            5) # 彻底关闭 WARP
+               disable_warp
                read -p "按回车继续..." ;;
             0) return ;;
         esac

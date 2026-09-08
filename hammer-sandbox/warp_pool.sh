@@ -136,3 +136,51 @@ check_warp_health() {
     fi
 }
 
+# 彻底关闭/移除 WARP，恢复 100% 纯原生 VPS 直连
+disable_warp() {
+    local config="/etc/hammer-sb/config.json"
+    local base="/etc/hammer-sb/base_config.json"
+
+    if [[ ! -f "$config" ]]; then
+        log_error "未找到 sing-box 配置文件。"
+        return 1
+    fi
+
+    log_info "正在关闭 WARP 并清理相关路由规则..."
+
+    # 1. 清理 endpoints 中所有的 warp wireguard
+    if jq -e '.endpoints' "$config" >/dev/null 2>&1; then
+        jq '.endpoints = [.endpoints[] | select((.tag | startswith("warp-")) | not)]' \
+           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+    fi
+
+    # 2. 清理 outbounds 中的 Warp-Pool (安全过滤数组)
+    jq '.outbounds = [.outbounds[] | select((.tag == "Warp-Pool" or (.tag | startswith("warp-"))) | not)]' \
+       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+
+    # 3. 清理所有目标为 Warp-Pool 的 route rules，以及旧 domain 规则，以及可能残留的入站限制
+    jq '.route.rules = [.route.rules[] | select(.outbound != "Warp-Pool" and (.domain? | not))]' \
+       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+
+    # 4. 确保混合端口与协议默认直连
+    jq 'del(.route.rules[] | select(.inbound?))' \
+       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+
+    # 5. 清理本地缓存
+    echo "[]" > /etc/hammer-sb/warp_pool.json
+    rm -f /etc/hammer-sb/warp_domains.conf
+
+    cp "$config" "$base"
+
+    # 6. 校验并热重载
+    if /usr/local/bin/sing-box check -c "$config" 2>/dev/null; then
+        systemctl restart hammer-sb 2>/dev/null || systemctl start hammer-sb
+        log_info "WARP 已成功彻底关闭！当前所有流量 100% 走 VPS 原生直连。"
+    else
+        log_error "配置校验失败，请检查。"
+        /usr/local/bin/sing-box check -c "$config"
+        return 1
+    fi
+}
+
+

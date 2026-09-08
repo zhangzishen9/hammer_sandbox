@@ -130,15 +130,7 @@ EOF
     # --- 构建 route rules ---
     jq -n '[]' > "$tmp_rules"
 
-    # 5 协议入站 → direct (WARP 池添加后会改为 Warp-Pool)
-    jq '. += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an"],outbound:"direct"}]' \
-       "$tmp_rules" > "${tmp_rules}.tmp" && mv "${tmp_rules}.tmp" "$tmp_rules"
-
-    # mixed 入站 → direct (WARP 池添加后会改为 Warp-Pool)
-    jq '. += [{inbound:["in-mixed"],outbound:"direct"}]' \
-       "$tmp_rules" > "${tmp_rules}.tmp" && mv "${tmp_rules}.tmp" "$tmp_rules"
-
-    # DNS sniff
+    # DNS sniff 优先嗅探
     jq '. += [{protocol:"dns",action:"sniff"}]' \
        "$tmp_rules" > "${tmp_rules}.tmp" && mv "${tmp_rules}.tmp" "$tmp_rules"
 
@@ -256,8 +248,8 @@ update_config_with_warp() {
         jq 'del(.endpoints[] | select(.tag | startswith("warp-pool-") or startswith("warp-wg-")))' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     fi
-    # 清理 outbounds
-    jq 'del(.outbounds[] | select(.tag | startswith("warp-pool-") or startswith("warp-wg-") or .tag == "Warp-Pool"))' \
+    # 清理 outbounds (用 map select 避免 jq 语法不稳)
+    jq '.outbounds = [.outbounds[] | select((.tag == "Warp-Pool" or (.tag | startswith("warp-"))) | not)]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     # 清理旧域名分流规则
     jq 'del(.route.rules[] | select(.domain?))' \
@@ -277,24 +269,19 @@ update_config_with_warp() {
     jq '.outbounds += [{type:"selector",tag:"Warp-Pool",outbounds:["warp-pool-1"]}]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
-    # 5. 更新路由分流规则 (关键：有域名时默认入站走 direct，仅匹配域名走 Warp-Pool；无域名时才全局走 Warp-Pool)
-    if [[ -n "$warp_domains" ]]; then
-        # 存在分流域名：5 协议入站保持直连 direct
-        jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "direct"' \
-           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-        jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "direct"' \
-           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+    # 5. 更新路由分流规则 (关键：移除可能阻断域名分流的全局入站规则)
+    jq 'del(.route.rules[] | select(.inbound?))' \
+       "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
-        # 追加指定的域名分流规则走 Warp-Pool
+    if [[ -n "$warp_domains" ]]; then
+        # 存在分流域名：仅指定的域名分流走 Warp-Pool，其他所有流量由于 final:"direct" 自动走 VPS 原生直连
         local domain_json=$(echo "$warp_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
         jq --argjson domains "$domain_json" \
            '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     else
-        # 留空未配置分流域名：全局所有入站走 Warp-Pool
-        jq '(.route.rules[] | select(.inbound == ["in-vl","in-vm","in-hy","in-tc","in-an"])).outbound = "Warp-Pool"' \
-           "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-        jq '(.route.rules[] | select(.inbound == ["in-mixed"])).outbound = "Warp-Pool"' \
+        # 留空未配置分流域名：设置全局入站走 Warp-Pool
+        jq '.route.rules += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an","in-mixed"],outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     fi
 
