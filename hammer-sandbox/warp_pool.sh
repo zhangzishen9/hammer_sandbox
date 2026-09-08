@@ -115,8 +115,12 @@ check_warp_health() {
 
     echo -e "${yellow}正在检测 WARP 出口连通性与 IP 状态...${plain}"
     local direct_ip=$(curl -s4m3 https://api.ipify.org 2>/dev/null)
+    local trace_res=$(curl -s4m4 -x http://127.0.0.1:$mixed_port https://trace.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    local warp_v4=$(echo "$trace_res" | grep -oP 'ip=\K[0-9.]+')
+    local warp_loc=$(echo "$trace_res" | grep -oP 'loc=\K[A-Z]+')
     local warp_v6=$(jq -r '.[0].address[1] // empty' /etc/hammer-sb/warp_pool.json 2>/dev/null)
     echo -e "VPS原生出口IP:   ${green}${direct_ip:-检测超时}${plain}"
+    echo -e "WARP出口IPv4:    ${green}${warp_v4:-检测超时}${plain} ${warp_loc:+[国家/地区: ${yellow}${warp_loc}${plain}]}"
     echo -e "WARP内部出口IPv6: ${yellow}${warp_v6:-未获取}${plain}"
 
     # 验证分流目标（例如 gemini.google.com）走 WARP 的连通性

@@ -69,6 +69,7 @@ show_status() {
             local warp_split_st="${green}ON${plain}"
             [[ -z "$warp_domains" ]] && warp_split_st="${red}OFF${plain}"
             local warp_exit_ip=""
+            local warp_country=""
             if systemctl is-active --quiet hammer-sb 2>/dev/null; then
                 local mixed_port=$(grep '^MIXED=' /etc/hammer-sb/ports.conf 2>/dev/null | cut -d= -f2)
                 # 如果没有 mixed 代理，自动添加
@@ -81,10 +82,15 @@ show_status() {
                     systemctl reload hammer-sb 2>/dev/null
                     sleep 1
                 fi
-                warp_exit_ip=$(curl -s4m3 -x http://127.0.0.1:$mixed_port https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -oP 'ip=\K[0-9.]+')
+                local trace_res=$(curl -s4m4 -x http://127.0.0.1:$mixed_port https://trace.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+                warp_exit_ip=$(echo "$trace_res" | grep -oP 'ip=\K[0-9.]+')
+                warp_country=$(echo "$trace_res" | grep -oP 'loc=\K[A-Z]+')
             fi
             local warp_ip_info=""
-            [[ -n "$warp_exit_ip" ]] && warp_ip_info="  出口IP:${green}${warp_exit_ip}${plain}"
+            if [[ -n "$warp_exit_ip" ]]; then
+                warp_ip_info="  出口IP:${green}${warp_exit_ip}${plain}"
+                [[ -n "$warp_country" ]] && warp_ip_info="${warp_ip_info} (${yellow}${warp_country}${plain})"
+            fi
             echo -e "  WARP分流:      ${warp_split_st}  域名:${yellow}${warp_domains:-全部走WARP}${plain}"
             echo -e "  WARP分流状态:  ${green}已启用${plain}${warp_ip_info}"
         else
@@ -271,12 +277,12 @@ menu_warp() {
                local config="/etc/hammer-sb/config.json"
                if [[ -f "$config" && "$has_warp" -gt 0 ]]; then
                     # 清理旧域名分流规则与旧入站规则
-                    jq 'del(.route.rules[] | select(.domain? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+                    jq 'del(.route.rules[] | select(.domain? or .domain_suffix? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
                     if [[ -n "$new_domains" ]]; then
-                        # 有指定域名：仅指定域名走 Warp-Pool，其余流量依靠 final:direct 走原生直连
-                        local domain_json=$(echo "$new_domains" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | jq -R . | jq -sc .)
+                        # 有指定域名：指定域名及后缀走 Warp-Pool，同时包含 trace.cloudflare.com
+                        local domain_json=$(echo "$new_domains,trace.cloudflare.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
                         jq --argjson domains "$domain_json" \
-                           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"}]' \
+                           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
                            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
                     else
                         # 留空：所有入站流量走 Warp-Pool
