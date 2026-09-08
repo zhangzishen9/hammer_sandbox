@@ -274,9 +274,9 @@ update_config_with_warp() {
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     if [[ -n "$warp_domains" ]]; then
-        # 存在分流域名：指定域名及后缀走 Warp-Pool，同时包含 trace.cloudflare.com 便于状态与出口检测
+        # 存在分流域名：指定域名及后缀走 Warp-Pool，同时包含 cloudflare-dns.com 便于状态与出口检测
         # 其他所有流量由于 final:"direct" 自动走 VPS 原生直连
-        local domain_json=$(echo "$warp_domains,trace.cloudflare.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
+        local domain_json=$(echo "$warp_domains,cloudflare-dns.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
         jq --argjson domains "$domain_json" \
            '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"

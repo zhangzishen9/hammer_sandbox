@@ -82,7 +82,7 @@ show_status() {
                     systemctl reload hammer-sb 2>/dev/null
                     sleep 1
                 fi
-                local trace_res=$(curl -s4m4 -x http://127.0.0.1:$mixed_port https://trace.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+                local trace_res=$(curl -s4m4 -x http://127.0.0.1:$mixed_port https://cloudflare-dns.com/cdn-cgi/trace 2>/dev/null)
                 warp_exit_ip=$(echo "$trace_res" | grep -oP 'ip=\K[0-9.]+')
                 warp_country=$(echo "$trace_res" | grep -oP 'loc=\K[A-Z]+')
             fi
@@ -279,8 +279,8 @@ menu_warp() {
                     # 清理旧域名分流规则与旧入站规则
                     jq 'del(.route.rules[] | select(.domain? or .domain_suffix? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
                     if [[ -n "$new_domains" ]]; then
-                        # 有指定域名：指定域名及后缀走 Warp-Pool，同时包含 trace.cloudflare.com
-                        local domain_json=$(echo "$new_domains,trace.cloudflare.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
+                        # 有指定域名：指定域名及后缀走 Warp-Pool，同时包含 cloudflare-dns.com
+                        local domain_json=$(echo "$new_domains,cloudflare-dns.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
                         jq --argjson domains "$domain_json" \
                            '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
                            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
