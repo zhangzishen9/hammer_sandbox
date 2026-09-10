@@ -263,9 +263,10 @@ menu_warp() {
         echo -e "${blue}--------------------------------------------------${plain}"
         echo -e "${yellow} 1.${plain} 配置分流域名 (指定域名走WARP，其余直连)"
         echo -e "${yellow} 2.${plain} 重新安装/开启 WARP"
-        echo -e "${yellow} 3.${plain} 更换 WARP 出口 IP"
+        echo -e "${yellow} 3.${plain} 手动更换 WARP 出口 IP"
         echo -e "${yellow} 4.${plain} 检测当前 WARP 出口连通性与 IP 状态"
-        echo -e "${yellow} 5.${plain} 彻底关闭/移除 WARP (恢复纯 VPS 原生直连)"
+        echo -e "${yellow} 5.${plain} 设置定时自动更换 WARP IP (防风控拉黑)"
+        echo -e "${yellow} 6.${plain} 彻底关闭/移除 WARP (恢复纯 VPS 原生直连)"
         echo -e "${yellow} 0.${plain} 返回上层"
         read -p "请选择: " c
         case $c in
@@ -275,15 +276,77 @@ menu_warp() {
                update_config_with_warp
                read -p "按回车继续..." ;;
             3) # 更换 IP
-               bash ./warp_rotate.sh
+               bash /root/hammer-sandbox/warp_rotate.sh 2>/dev/null || bash ./warp_rotate.sh
                read -p "按回车继续..." ;;
             4) # 检测状态
                check_warp_health
                read -p "按回车继续..." ;;
-            5) # 彻底关闭 WARP
+            5) # 定时自动轮换
+               menu_warp_cron ;;
+            6) # 彻底关闭 WARP
                disable_warp
                read -p "按回车继续..." ;;
             0) return ;;
+        esac
+    done
+}
+
+# ==================== WARP 定时自动轮换管理 ====================
+menu_warp_cron() {
+    local cron_cmd="/bin/bash /root/hammer-sandbox/warp_rotate.sh >/dev/null 2>&1"
+    while true; do
+        clear
+        echo -e "${blue}==================== WARP 定时轮换策略 ====================${plain}"
+        local cur_cron=$(crontab -l 2>/dev/null | grep -F "warp_rotate.sh")
+        if [[ -n "$cur_cron" ]]; then
+            echo -e "当前定时状态: ${green}已开启${plain}"
+            echo -e "定时调度规则: ${yellow}${cur_cron}${plain}"
+        else
+            echo -e "当前定时状态: ${red}未开启 (仅手动轮换)${plain}"
+        fi
+        echo -e "${blue}------------------------------------------------------------${plain}"
+        echo -e "${yellow} 1.${plain} 每 2 小时自动更换一次 IP (推荐，防强风控)"
+        echo -e "${yellow} 2.${plain} 每 4 小时自动更换一次 IP"
+        echo -e "${yellow} 3.${plain} 每 6 小时自动更换一次 IP"
+        echo -e "${yellow} 4.${plain} 每天凌晨 3 点更换一次 IP"
+        echo -e "${yellow} 5.${plain} 自定义小时周期 (例如每 N 小时)"
+        echo -e "${yellow} 6.${plain} 关闭定时自动更换"
+        echo -e "${yellow} 0.${plain} 返回上层"
+        echo -e "${blue}------------------------------------------------------------${plain}"
+        read -p "请选择: " opt
+        case $opt in
+            1)
+                # 清除旧的 warp 任务并写入新的
+                (crontab -l 2>/dev/null | grep -vF "warp_rotate.sh"; echo "0 */2 * * * $cron_cmd") | crontab -
+                log_info "已成功设置：每 2 小时自动轮换 WARP 出口 IP！"
+                read -p "按回车继续..." ;;
+            2)
+                (crontab -l 2>/dev/null | grep -vF "warp_rotate.sh"; echo "0 */4 * * * $cron_cmd") | crontab -
+                log_info "已成功设置：每 4 小时自动轮换 WARP 出口 IP！"
+                read -p "按回车继续..." ;;
+            3)
+                (crontab -l 2>/dev/null | grep -vF "warp_rotate.sh"; echo "0 */6 * * * $cron_cmd") | crontab -
+                log_info "已成功设置：每 6 小时自动轮换 WARP 出口 IP！"
+                read -p "按回车继续..." ;;
+            4)
+                (crontab -l 2>/dev/null | grep -vF "warp_rotate.sh"; echo "0 3 * * * $cron_cmd") | crontab -
+                log_info "已成功设置：每天凌晨 3 点自动轮换 WARP 出口 IP！"
+                read -p "按回车继续..." ;;
+            5)
+                read -p "请输入间隔小时数 (1-23之间的整数): " hours
+                if [[ "$hours" =~ ^[0-9]+$ ]] && [ "$hours" -ge 1 ] && [ "$hours" -le 23 ]; then
+                    (crontab -l 2>/dev/null | grep -vF "warp_rotate.sh"; echo "0 */$hours * * * $cron_cmd") | crontab -
+                    log_info "已成功设置：每 $hours 小时自动轮换 WARP 出口 IP！"
+                else
+                    log_error "输入无效，必须是 1 到 23 的整数！"
+                fi
+                read -p "按回车继续..." ;;
+            6)
+                (crontab -l 2>/dev/null | grep -vF "warp_rotate.sh") | crontab -
+                log_info "已成功取消定时更换任务。"
+                read -p "按回车继续..." ;;
+            0)
+                return ;;
         esac
     done
 }

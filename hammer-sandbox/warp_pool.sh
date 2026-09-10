@@ -3,7 +3,8 @@
 # [大锤sand-box] WARP 池化管理模块 (WARP Pooling & Rotation) - Production Version
 # 包含真正的 Cloudflare API 注册逻辑，兼容 sing-box 1.13+ (WireGuard Endpoint)
 
-source ./core.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/core.sh" 2>/dev/null || source /root/hammer-sandbox/core.sh 2>/dev/null || source /etc/hammer-sb/core.sh 2>/dev/null
 
 WARP_POOL_CONF="/etc/hammer-sb/warp_pool.json"
 

@@ -3,8 +3,9 @@
 # [大锤sand-box] WARP IP 更换/旋转脚本 (WARP IP Rotator)
 # 逻辑: 重新向 Cloudflare 申请凭证 -> 更新 warp-pool-1 -> 同步配置并平滑重载
 
-source ./core.sh
-source ./warp_pool.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/core.sh" 2>/dev/null || source /root/hammer-sandbox/core.sh 2>/dev/null || source /etc/hammer-sb/core.sh 2>/dev/null
+source "$SCRIPT_DIR/warp_pool.sh" 2>/dev/null || source /root/hammer-sandbox/warp_pool.sh 2>/dev/null || source /etc/hammer-sb/warp_pool.sh 2>/dev/null
 
 BASE_DIR="/etc/hammer-sb"
 WARP_POOL_CONF="$BASE_DIR/warp_pool.json"
