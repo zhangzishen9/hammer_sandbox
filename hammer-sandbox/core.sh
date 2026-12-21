@@ -7,6 +7,15 @@ SB_BINARY_PATH="/usr/local/bin/sing-box"
 SB_CONFIG_DIR="/etc/hammer-sb"
 PORTS_CONF="/etc/hammer-sb/ports.conf"
 
+# 获取 clash_api 控制端口（优先 ports.conf，其次读取当前配置，最后回退 9090）
+clash_api_port() {
+    local p=$(grep '^CLASH_API=' "$PORTS_CONF" 2>/dev/null | cut -d= -f2)
+    if [[ -z "$p" && -f "$SB_CONFIG_DIR/config.json" ]]; then
+        p=$(jq -r '.experimental.clash_api.external_controller // empty' "$SB_CONFIG_DIR/config.json" 2>/dev/null | sed 's/.*://')
+    fi
+    echo "${p:-9090}"
+}
+
 # 随机端口选择 (对标 yg 的 chooseport)
 # 用法: chooseport [提示自定义]
 # 结果存入 $port 变量
@@ -186,7 +195,7 @@ EOF
 get_traffic() {
     init_quota
 
-    local api="http://127.0.0.1:9090/traffic"
+    local api="http://127.0.0.1:$(clash_api_port)/traffic"
     local resp=$(curl -sm2 "$api" 2>/dev/null | sed -n '1p' || echo "")
     if [[ -z "$resp" ]]; then
         traffic_up="N/A"
@@ -265,7 +274,7 @@ EOF
 
 # 保存流量 (退出或重载前调用，累加当前session到持久化)
 persist_traffic() {
-    local api="http://127.0.0.1:9090/traffic"
+    local api="http://127.0.0.1:$(clash_api_port)/traffic"
     local resp=$(curl -sm2 "$api" 2>/dev/null | sed -n '1p' || echo "")
     local api_down=$(echo "$resp" | jq -r '.downTotal // .down // 0' 2>/dev/null)
     local api_up=$(echo "$resp" | jq -r '.upTotal // .up // 0' 2>/dev/null)

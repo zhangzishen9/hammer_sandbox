@@ -124,6 +124,10 @@ EOF
        "$tmp_inbounds" > "${tmp_inbounds}.tmp" && mv "${tmp_inbounds}.tmp" "$tmp_inbounds"
     echo "MIXED=$mixed_port" >> "$PORTS_CONF"
 
+    # Clash API 控制端口（随机避免与其他服务冲突，如 cockpit 默认占 9090）
+    chooseport; local clash_port="$port"
+    echo "CLASH_API=$clash_port" >> "$PORTS_CONF"
+
     # --- 构建 outbounds: 只有 direct + block (WARP 由选项7添加) ---
     jq -n '[{type:"direct",tag:"direct"},{type:"block",tag:"block"}]' > "$tmp_outbounds"
 
@@ -143,6 +147,7 @@ EOF
        --slurpfile inbounds "$tmp_inbounds" \
        --slurpfile outbounds "$tmp_outbounds" \
        --slurpfile rules "$tmp_rules" \
+       --arg clash_port "$clash_port" \
        '{
          log:{level:"info",timestamp:true},
          inbounds: $inbounds[0],
@@ -158,7 +163,7 @@ EOF
          },
          experimental:{
            cache_file:{enabled:true,path:"/etc/hammer-sb/cache.db"},
-           clash_api:{external_controller:"127.0.0.1:9090"},
+           clash_api:{external_controller:("127.0.0.1:" + $clash_port)},
            v2ray_api:{listen:"127.0.0.1:8080",stats:{enabled:true,users:[]}}
          }
        }' > "$BASE_CONF"

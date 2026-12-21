@@ -18,8 +18,15 @@ if [[ $EUID -ne 0 ]]; then
    exit 1
 fi
 
-# 确保基础工具存在
-apt update -y && apt install -y wget curl jq openssl python3 python3-pip python3-cryptography bc build-essential
+# 确保基础工具存在（逐包安装，避免个别源 404 导致整个安装中止）
+if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y || true
+    for pkg in wget curl jq openssl python3 python3-pip python3-cryptography bc build-essential; do
+        dpkg -s "$pkg" >/dev/null 2>&1 || apt-get install -y --no-install-recommends "$pkg" || echo -e "${yellow}警告: 依赖 $pkg 安装失败，已跳过。${plain}"
+    done
+elif command -v yum >/dev/null 2>&1; then
+    yum install -y wget curl jq openssl python3 bc gcc tar || true
+fi
 
 # 升级时清理已移除的旧 Web UI 后台与定时任务。
 if [[ -f /tmp/hammer-actiond.pid ]]; then
