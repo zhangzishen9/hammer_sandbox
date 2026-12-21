@@ -102,15 +102,15 @@ EOF
        "$tmp_inbounds" > "${tmp_inbounds}.tmp" && mv "${tmp_inbounds}.tmp" "$tmp_inbounds"
 
     jq --arg port "$p_vm" --arg uuid "$uuid" \
-       '. += [{type:"vmess",tag:"in-vm",listen:"::",listen_port:($port|tonumber),users:[{uuid:$uuid,alterId:0}],transport:{type:"ws",path:"/hammer-vm"}}]' \
+       '. += [{type:"vmess",tag:"in-vm",listen:"::",listen_port:($port|tonumber),users:[{uuid:$uuid,alterId:0}],tls:{enabled:true,server_name:"www.bing.com",alpn:["http/1.1"],certificate_path:"/etc/hammer-sb/cert.pem",key_path:"/etc/hammer-sb/key.pem"},transport:{type:"ws",path:"/hammer-vm",early_data_header_name:"Sec-WebSocket-Protocol"}}]' \
        "$tmp_inbounds" > "${tmp_inbounds}.tmp" && mv "${tmp_inbounds}.tmp" "$tmp_inbounds"
 
     jq --arg port "$p_hy" --arg uuid "$uuid" \
-       '. += [{type:"hysteria2",tag:"in-hy",listen:"::",listen_port:($port|tonumber),users:[{password:$uuid}],tls:{enabled:true,server_name:"www.bing.com",certificate_path:"/etc/hammer-sb/cert.pem",key_path:"/etc/hammer-sb/key.pem"}}]' \
+       '. += [{type:"hysteria2",tag:"in-hy",listen:"::",listen_port:($port|tonumber),users:[{password:$uuid}],tls:{enabled:true,server_name:"www.bing.com",alpn:["h3"],certificate_path:"/etc/hammer-sb/cert.pem",key_path:"/etc/hammer-sb/key.pem"}}]' \
        "$tmp_inbounds" > "${tmp_inbounds}.tmp" && mv "${tmp_inbounds}.tmp" "$tmp_inbounds"
 
     jq --arg port "$p_tc" --arg uuid "$uuid" \
-       '. += [{type:"tuic",tag:"in-tc",listen:"::",listen_port:($port|tonumber),users:[{uuid:$uuid,password:$uuid}],tls:{enabled:true,server_name:"www.bing.com",certificate_path:"/etc/hammer-sb/cert.pem",key_path:"/etc/hammer-sb/key.pem"}}]' \
+       '. += [{type:"tuic",tag:"in-tc",listen:"::",listen_port:($port|tonumber),users:[{uuid:$uuid,password:$uuid}],congestion_control:"bbr",tls:{enabled:true,server_name:"www.bing.com",alpn:["h3"],certificate_path:"/etc/hammer-sb/cert.pem",key_path:"/etc/hammer-sb/key.pem"}}]' \
        "$tmp_inbounds" > "${tmp_inbounds}.tmp" && mv "${tmp_inbounds}.tmp" "$tmp_inbounds"
 
     jq --arg port "$p_an" --arg uuid "$uuid" \
@@ -193,16 +193,16 @@ EOF
     echo -e "${green}   大锤-已为您开通 5 协议     ${plain}"
     echo -e "${blue}======================================${plain}"
     echo -e "${yellow}🚀【 Vless-Reality 】${plain}端口:${green}$c_p1${plain}  Reality域名伪装地址:${green}apple.com${plain}"
-    echo -e "${yellow}🚀【   Vmess-ws    】${plain}端口:${green}$c_p2${plain}  证书形式:TLS关闭  Argo状态:未开启"
+    echo -e "${yellow}🚀【   Vmess-ws    】${plain}端口:${green}$c_p2${plain}  证书形式:自签证书(TLS)  Argo状态:未开启"
     echo -e "${yellow}🚀【  Hysteria-2   】${plain}端口:${green}$c_p3${plain}  证书形式:自签证书"
     echo -e "${yellow}🚀【    Tuic-v5    】${plain}端口:${green}$c_p4${plain}  证书形式:自签证书"
     echo -e "${yellow}🚀【    Anytls     】${plain}端口:${green}$c_p5${plain}  证书形式:自签证书"
     echo -e "${blue}======================================${plain}"
     echo -e "${green}--- 节点链接 ---${plain}"
     echo -e "Vless-Reality: ${yellow}vless://$uuid@$c_addr:$c_p1?encryption=none&flow=xtls-rprx-vision&security=reality&sni=apple.com&fp=chrome&pbk=$pub_key&sid=$short_id&type=tcp#大锤-VL${plain}"
-    echo -e "Vmess-WS:      ${yellow}vmess://$(echo -n "{\"v\":\"2\",\"ps\":\"大锤-VM\",\"add\":\"$c_addr\",\"port\":\"$c_p2\",\"id\":\"$uuid\",\"aid\":\"0\",\"net\":\"ws\",\"path\":\"/hammer-vm\"}" | base64 | tr -d '\n')${plain}"
-    echo -e "Hysteria2:     ${yellow}hysteria2://$uuid@$c_addr:$c_p3?security=tls&sni=www.bing.com#大锤-HY${plain}"
-    echo -e "Tuic v5:       ${yellow}tuic://$uuid:$uuid@$c_addr:$c_p4?sni=www.bing.com&congestion_control=bbr#大锤-TC${plain}"
+    echo -e "Vmess-WS-TLS:  ${yellow}vmess://$(echo -n "{\"v\":\"2\",\"ps\":\"大锤-VM\",\"add\":\"$c_addr\",\"port\":\"$c_p2\",\"id\":\"$uuid\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"path\":\"/hammer-vm\",\"tls\":\"tls\",\"sni\":\"www.bing.com\",\"alpn\":\"http/1.1\"}" | base64 | tr -d '\n')${plain}"
+    echo -e "Hysteria2:     ${yellow}hysteria2://$uuid@$c_addr:$c_p3?security=tls&sni=www.bing.com&alpn=h3#大锤-HY${plain}"
+    echo -e "Tuic v5:       ${yellow}tuic://$uuid:$uuid@$c_addr:$c_p4?sni=www.bing.com&congestion_control=bbr&alpn=h3#大锤-TC${plain}"
     echo -e "AnyTLS:        ${yellow}anytls://user:$uuid@$c_addr:$c_p5?sni=www.bing.com#大锤-AN${plain}"
     echo -e "${blue}======================================${plain}"
     echo -e "${yellow}下一步: 通过选项7创建WARP池，域名分流和直连节点将自动生效${plain}"

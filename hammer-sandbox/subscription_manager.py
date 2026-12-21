@@ -143,6 +143,8 @@ def yaml_for(item):
     vl = inbounds.get("in-vl", {}); vm = inbounds.get("in-vm", {})
     reality_sni = vl.get("tls", {}).get("server_name", "apple.com")
     vm_path = vm.get("transport", {}).get("path", "/hammer-vm")
+    vm_tls = vm.get("tls", {}).get("enabled", False)
+    vm_sni = vm.get("tls", {}).get("server_name", "www.bing.com")
     try: pub = open(PUBLIC_KEY).read().strip()
     except OSError: pub = ""
     blocks, names = [], []
@@ -151,10 +153,12 @@ def yaml_for(item):
         port, name = ports[p], f'{item["name"]}-{p.upper()}'; names.append(name)
         common = f"  - name: {name}\n    server: {addr}\n    port: {port}\n"
         if p == "vl": block = common + f"    type: vless\n    uuid: {cred}\n    network: tcp\n    udp: true\n    tls: true\n    flow: xtls-rprx-vision\n    servername: {reality_sni}\n    reality-opts:\n      public-key: {pub}\n      short-id: {item['short_id']}\n    client-fingerprint: chrome\n"
-        elif p == "vm": block = common + f"    type: vmess\n    uuid: {cred}\n    alterId: 0\n    cipher: auto\n    network: ws\n    ws-opts:\n      path: {vm_path}\n"
-        elif p == "hy": block = common + f"    type: hysteria2\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n"
-        elif p == "tc": block = common + f"    type: tuic\n    uuid: {cred}\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n"
-        else: block = common + f"    type: anytls\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n"
+        elif p == "vm":
+            vm_tls_block = f"    tls: true\n    servername: {vm_sni}\n    skip-cert-verify: true\n" if vm_tls else ""
+            block = common + f"    type: vmess\n    uuid: {cred}\n    alterId: 0\n    cipher: auto\n    udp: true\n    packet-encoding: xudp\n    network: ws\n    ws-opts:\n      path: {vm_path}\n" + vm_tls_block
+        elif p == "hy": block = common + f"    type: hysteria2\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    alpn:\n      - h3\n"
+        elif p == "tc": block = common + f"    type: tuic\n    uuid: {cred}\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    congestion-controller: bbr\n    alpn:\n      - h3\n"
+        else: block = common + f"    type: anytls\n    password: {cred}\n    udp: true\n    sni: www.bing.com\n    skip-cert-verify: true\n"
         blocks.append(block)
     entries = "".join(f"      - {n}\n" for n in names)
     proxy_groups = (
