@@ -38,7 +38,7 @@ mkdir -p "$INSTALL_PATH"
 
 # 逻辑：下载所有核心脚本文件
 BASE_URL="https://raw.githubusercontent.com/zhangzishen9/hammer_sandbox/main/hammer-sandbox"
-scripts=("menu.sh" "core.sh" "install_sb.sh" "config_gen.sh" "warp_pool.sh" "warp_rotate.sh" "re-assemble.sh" "protocol_manager.sh" "hammer_bench.sh" "subscription_server.sh" "subscription_manager.py" "hammer_stats.go")
+scripts=("menu.sh" "core.sh" "install_sb.sh" "config_gen.sh" "warp_pool.sh" "warp_rotate.sh" "warp_watchdog.sh" "re-assemble.sh" "protocol_manager.sh" "hammer_bench.sh" "subscription_server.sh" "subscription_manager.py" "hammer_stats.go")
 
 for s in "${scripts[@]}"; do
     echo -e "正在拉取 $s..."
