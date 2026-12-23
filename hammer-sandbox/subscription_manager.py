@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Shared-port subscription credentials, V2Ray API accounting and HTTP serving."""
-import copy, json, os, secrets, subprocess, sys, threading, time, urllib.request, uuid
+import copy, hmac, json, os, secrets, subprocess, sys, threading, time, urllib.request, uuid
 from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -9,6 +9,7 @@ DB = f"{ROOT}/subscriptions.json"
 CONFIG = f"{ROOT}/config.json"
 PUBLIC_KEY = f"{ROOT}/reality_pub.key"
 STATS = "/usr/local/bin/hammer-stats"
+ADMIN_TOKEN_FILE = f"{ROOT}/admin_token"
 LOCK = threading.RLock()
 PROTO = {"vl": "vless", "vm": "vmess", "hy": "hysteria2", "tc": "tuic", "an": "anytls"}
 SOURCE_TAG = {p: f"in-{p}" for p in PROTO}
@@ -223,18 +224,265 @@ def yaml_for(item):
     return ("port: 7890\nallow-lan: true\nmode: rule\nlog-level: info\nproxies:\n" + "".join(blocks) +
             proxy_groups + rules)
 
+def admin_token():
+    value = os.environ.get("HAMMER_ADMIN_TOKEN", "").strip()
+    if value:
+        return value
+    try:
+        with open(ADMIN_TOKEN_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def public_subscription(item):
+    """返回给管理端的订阅视图：不暴露 credential / short_id。"""
+    return {
+        "name": item.get("name", ""),
+        "token": item.get("token", ""),
+        "server": item.get("server", ""),
+        "protocols": list(item.get("protocols", [])),
+        "total_bytes": int(item.get("total_bytes", 0)),
+        "used_bytes": int(item.get("used_bytes", 0)),
+        "upload_bytes": int(item.get("upload_bytes", 0)),
+        "download_bytes": int(item.get("download_bytes", 0)),
+        "expire": int(item.get("expire", 0)),
+        "reset_day": int(item.get("reset_day", 1)),
+        "billing_cycle": item.get("billing_cycle", ""),
+        "enabled": bool(item.get("enabled")),
+        "active_runtime": bool(item.get("active_runtime")),
+        "is_active": is_active(item),
+    }
+
+
+def mutate_subscription(token, mutate):
+    """修改一条订阅并 reconcile；失败时回滚数据库，避免配置与磁盘状态不一致。"""
+    with LOCK:
+        items = load_db()
+        migrate(items)
+        index = next((i for i, item in enumerate(items) if item.get("token") == token), -1)
+        if index < 0:
+            return None
+        backup = copy.deepcopy(items)
+        mutate(items[index])
+        save_db(items)
+        try:
+            reconcile()
+        except Exception:
+            save_db(backup)
+            try:
+                reconcile()
+            except Exception:
+                pass
+            raise
+        latest = load_db()
+        current = next((item for item in latest if item.get("name") == backup[index].get("name") and item.get("token") == items[index].get("token")), None)
+        return public_subscription(current or items[index])
+
+
+def admin_list():
+    with LOCK:
+        items = load_db()
+        migrate(items)
+        for item in items:
+            item["active_runtime"] = is_active(item)
+        return [public_subscription(item) for item in items]
+
+
+def service_is_active(name):
+    try:
+        result = subprocess.run(
+            ["systemctl", "is-active", name],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return result.stdout.strip() == "active"
+    except Exception:
+        return False
+
+
+def singbox_version():
+    binary = "/usr/local/bin/sing-box"
+    if not os.path.isfile(binary):
+        return ""
+    try:
+        result = subprocess.run([binary, "version"], capture_output=True, text=True, timeout=5)
+        first = (result.stdout or "").splitlines()
+        return first[0].strip() if first else ""
+    except Exception:
+        return ""
+
+
+def admin_status():
+    """返回 hammer-sandbox 运行状态；只读，不触发 reconcile。"""
+    with LOCK:
+        items = load_db()
+        migrate(items)
+        return {
+            "installed": os.path.isdir(ROOT),
+            "admin_api": True,
+            "hammer_sub_active": service_is_active("hammer-sub"),
+            "hammer_sb_active": service_is_active("hammer-sb"),
+            "singbox_installed": os.path.isfile("/usr/local/bin/sing-box"),
+            "singbox_version": singbox_version(),
+            "config_exists": os.path.isfile(CONFIG),
+            "subscriptions_total": len(items),
+            "subscriptions_active": sum(1 for item in items if is_active(item)),
+        }
+
+
+def admin_ensure_loaded():
+    """在已安装的前提下启动 hammer-sb 服务并返回最新状态。"""
+    if not os.path.isfile(CONFIG):
+        raise ValueError("hammer-sandbox 尚未初始化配置，请先在服务器上完成初始化")
+    if not os.path.isfile("/usr/local/bin/sing-box"):
+        raise ValueError("sing-box 尚未安装，请先安装 hammer-sandbox")
+    try:
+        subprocess.run(["systemctl", "start", "hammer-sb"], capture_output=True, text=True, timeout=20)
+    except Exception as exc:
+        raise ValueError(f"启动 hammer-sb 失败：{exc}")
+    time.sleep(0.5)
+    return admin_status()
+
+
+def admin_rotate_token(token):
+    new_token = secrets.token_hex(24)
+    new_credential = str(uuid.uuid4())
+    new_short_id = secrets.token_hex(8)
+
+    def mutate(item):
+        item["token"] = new_token
+        item["credential"] = new_credential
+        item["short_id"] = new_short_id
+
+    return mutate_subscription(token, mutate)
+
+
+def admin_set_enabled(token, enabled):
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be boolean")
+
+    def mutate(item):
+        item["enabled"] = enabled
+
+    return mutate_subscription(token, mutate)
+
+
+def admin_set_protocols(token, protocols):
+    if not isinstance(protocols, list) or not all(isinstance(p, str) for p in protocols):
+        raise ValueError("protocols must be an array of strings")
+    wanted = {p.strip() for p in protocols if p.strip()}
+    unknown = sorted(p for p in wanted if p not in PROTO)
+    if unknown:
+        raise ValueError("unknown protocols: " + ",".join(unknown))
+    ordered = [p for p in PROTO if p in wanted]
+    if not ordered:
+        raise ValueError("at least one protocol is required")
+
+    def mutate(item):
+        item["protocols"] = ordered
+
+    return mutate_subscription(token, mutate)
+
+
 class Handler(BaseHTTPRequestHandler):
+    server_version = "hammer-sub/1.0"
+
+    def send_json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        token = self.path.split("?", 1)[0].replace("/sub/", "", 1).strip("/")
+        path = self.path.split("?", 1)[0]
+        if path.rstrip("/") == "/admin/api":
+            self.send_json(405, {"error": "method not allowed"})
+            return
+        token = path.replace("/sub/", "", 1).strip("/")
         with LOCK:
-            items = load_db(); item = next((x for x in items if x.get("token") == token), None)
-        if not item or not is_active(item): self.send_error(404); return
-        body = yaml_for(item).encode(); upload = int(item.get("upload_bytes", 0)); download = int(item.get("download_bytes", 0))
-        self.send_response(200); self.send_header("Content-Type", "text/yaml; charset=utf-8")
+            items = load_db()
+            migrate(items)
+            item = next((x for x in items if x.get("token") == token), None)
+        if not item or not is_active(item):
+            self.send_error(404)
+            return
+        body = yaml_for(item).encode()
+        upload = int(item.get("upload_bytes", 0))
+        download = int(item.get("download_bytes", 0))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/yaml; charset=utf-8")
         self.send_header("Subscription-Userinfo", f'upload={upload}; download={download}; total={item["total_bytes"]}; expire={item.get("expire",0)}')
-        self.send_header("Profile-Update-Interval", "6"); self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-    def log_message(self, *_): pass
+        self.send_header("Profile-Update-Interval", "6")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path != "/admin/api":
+            self.send_json(404, {"error": "not found"})
+            return
+        configured = admin_token()
+        if not configured:
+            self.send_json(503, {"error": "admin token not configured"})
+            return
+        header = self.headers.get("Authorization", "")
+        supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        if not supplied or not hmac.compare_digest(supplied, configured):
+            self.send_json(401, {"error": "unauthorized"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0 or length > 65536:
+            self.send_json(413, {"error": "request body too large"})
+            return
+        try:
+            raw = self.rfile.read(length) if length else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("body must be a JSON object")
+            action = payload.get("action")
+            if action == "list":
+                self.send_json(200, {"subscriptions": admin_list()})
+                return
+            if action == "status":
+                self.send_json(200, {"status": admin_status()})
+                return
+            if action == "start":
+                self.send_json(200, {"status": admin_ensure_loaded()})
+                return
+            token = payload.get("token")
+            if not isinstance(token, str) or not token:
+                raise ValueError("token is required")
+            if action == "rotate_token":
+                item = admin_rotate_token(token)
+            elif action == "set_enabled":
+                item = admin_set_enabled(token, payload.get("enabled"))
+            elif action == "set_protocols":
+                item = admin_set_protocols(token, payload.get("protocols"))
+            else:
+                raise ValueError("unknown action")
+            if item is None:
+                self.send_json(404, {"error": "subscription not found"})
+                return
+            self.send_json(200, {"subscription": item})
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            print(f"[hammer-sub] admin api error: {exc}", file=sys.stderr, flush=True)
+            self.send_json(500, {"error": "internal error"})
+
+    def log_message(self, *_):
+        pass
+
 
 def monitor():
     while True:
@@ -249,5 +497,6 @@ if __name__ == "__main__":
         with LOCK:
             records = load_db(); migrate(records); collect_stats(records); save_db(records)
     elif sys.argv[1] == "serve":
+        bind = os.environ.get("HAMMER_SUB_BIND", "127.0.0.1").strip() or "127.0.0.1"
         threading.Thread(target=monitor, daemon=True).start()
-        ThreadingHTTPServer(("0.0.0.0", int(sys.argv[2])), Handler).serve_forever()
+        ThreadingHTTPServer((bind, int(sys.argv[2])), Handler).serve_forever()

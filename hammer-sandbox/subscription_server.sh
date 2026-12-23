@@ -1,9 +1,10 @@
 #!/bin/bash
 
-# 只读 Token 订阅服务。管理动作仅能在本机菜单执行。
+# Token 订阅服务。默认只监听 127.0.0.1，由 cloudflared 隧道对外提供；
+# 管理接口同样走隧道 /admin/api（Bearer Token），不直接暴露公网端口。
 SUB_DB="/etc/hammer-sb/subscriptions.json"
 SUB_PORT=16000
-SUB_BIND="0.0.0.0"
+SUB_BIND="127.0.0.1"
 
 init_subscriptions() {
     mkdir -p /etc/hammer-sb
@@ -102,6 +103,7 @@ After=network.target hammer-sb.service
 [Service]
 User=root
 Environment=HAMMER_SUB_CODE_SHA256=${manager_hash}
+Environment=HAMMER_SUB_BIND=${SUB_BIND}
 ExecStart=/usr/bin/python3 /etc/hammer-sb/subscription_manager.py serve ${SUB_PORT}
 Restart=on-failure
 RestartSec=5
@@ -148,6 +150,7 @@ manage_subscriptions() {
 }
 
 serve_subscriptions() {
+    export HAMMER_SUB_BIND="$SUB_BIND"
     exec python3 /etc/hammer-sb/subscription_manager.py serve "$SUB_PORT"
 }
 
