@@ -362,11 +362,11 @@ apply_warp_domains() {
     echo "$domains" > /etc/hammer-sb/warp_domains.conf
     local config="/etc/hammer-sb/config.json"
     if [[ -f "$config" ]]; then
-        jq 'del(.route.rules[] | select(.domain? or .domain_suffix? or .inbound?))' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+        jq '.route.rules = ([{action:"sniff"}] + [.route.rules[]? | select(((.outbound? // "") != "Warp-Pool") and (.action? != "sniff") and ((.protocol? // "") != "dns"))])' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
         if [[ -n "$domains" ]]; then
             local domain_json=$(echo "$domains,cloudflare-dns.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
             jq --argjson domains "$domain_json" \
-               '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
+               '.route.rules += [{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
                "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
         else
             jq '.route.rules += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an","in-mixed"],outbound:"Warp-Pool"}]' \
@@ -381,7 +381,7 @@ apply_warp_domains() {
 # ==================== WARP 域名分流二级菜单 ====================
 menu_warp_domains() {
     # 常用预设模板
-    local pkg_ai="openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,google.com,googleapis.com,googleusercontent.com,gstatic.com,gemini.google.com,bard.google.com,generativeai.google,proactivebackend-pa.googleapis.com,alkalimakersuite-pa.clients6.google.com,anthropic.com,claude.ai"
+    local pkg_ai="openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,google.com,googleapis.com,googleusercontent.com,gstatic.com,gemini.google.com,proactivebackend-pa.googleapis.com,alkalimakersuite-pa.clients6.google.com,anthropic.com,claude.ai"
     local pkg_media="netflix.com,netflix.net,nflximg.net,nflxvideo.net,nflxso.net,nflxext.com,disneyplus.com,disney-portal.my.onetrust.com,dssott.com,spotify.com,tiktok.com,byteoversea.com,ibytedtos.com"
     local pkg_rec="${pkg_ai},${pkg_media}"
 

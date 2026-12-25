@@ -105,7 +105,7 @@ def reconcile(collect=True):
         # Migrate old random-port inbounds and users, preserving the administrator account.
         config["inbounds"] = [x for x in config.get("inbounds", []) if not x.get("tag", "").startswith("sub-")]
         config.setdefault("route", {}).setdefault("rules", [])
-        config["route"]["rules"] = [x for x in config["route"]["rules"] if not any(str(t).startswith("sub-") for t in (x.get("inbound") or []))]
+        config["route"]["rules"] = [x for x in config["route"]["rules"] if not any(str(t).startswith("sub-") for t in ((x.get("inbound") or []) if isinstance(x.get("inbound"), list) else []))]
         templates = {p: next((x for x in config["inbounds"] if x.get("tag") == SOURCE_TAG[p]), None) for p in PROTO}
         for inbound in templates.values():
             if inbound: inbound["users"] = [u for u in inbound.get("users", []) if not str(u.get("name", "")).startswith("hs_")]
@@ -158,7 +158,7 @@ def yaml_for(item):
             vm_tls_block = f"    tls: true\n    servername: {vm_sni}\n    skip-cert-verify: true\n" if vm_tls else ""
             block = common + f"    type: vmess\n    uuid: {cred}\n    alterId: 0\n    cipher: auto\n    udp: true\n    packet-encoding: xudp\n    network: ws\n    ws-opts:\n      path: {vm_path}\n" + vm_tls_block
         elif p == "hy": block = common + f"    type: hysteria2\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    alpn:\n      - h3\n"
-        elif p == "tc": block = common + f"    type: tuic\n    uuid: {cred}\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    congestion-controller: bbr\n    alpn:\n      - h3\n"
+        elif p == "tc": block = common + f"    type: tuic\n    uuid: {cred}\n    password: {cred}\n    udp: true\n    reduce-rtt: true\n    udp-relay-mode: native\n    sni: www.bing.com\n    skip-cert-verify: true\n    congestion-controller: bbr\n    alpn:\n      - h3\n"
         else: block = common + f"    type: anytls\n    password: {cred}\n    udp: true\n    sni: www.bing.com\n    skip-cert-verify: true\n"
         blocks.append(block)
     entries = "".join(f"      - {n}\n" for n in names)
@@ -173,6 +173,10 @@ def yaml_for(item):
         "    type: url-test\n"
         "    url: https://www.gstatic.com/generate_204\n"
         "    interval: 300\n"
+        # lazy:false — 内核启动/重载即测速，订阅自动刷新后几秒内卡片就有延迟数字；
+        # tolerance:50 — 延迟差距在 50ms 内不切换，避免节点间来回抖动
+        "    lazy: false\n"
+        "    tolerance: 50\n"
         "    proxies:\n" + entries
     )
 
@@ -188,8 +192,7 @@ def yaml_for(item):
         "  - IP-CIDR6,::1/128,DIRECT\n"
         "  - IP-CIDR6,fc00::/7,DIRECT\n"
         "  - IP-CIDR6,fe80::/10,DIRECT\n"
-        "  - IP-CIDR6,fd00::/8,DIRECT\n"
-        "  - GEOIP,LAN,DIRECT,no-resolve\n\n"
+        "  - IP-CIDR6,fd00::/8,DIRECT\n\n"
         "  # 2. Steam 游戏下载与 CDN 资源强制直连 (跑满本地宽带，0 消耗代理流量)\n"
         "  - DOMAIN-SUFFIX,steamserver.net,DIRECT\n"
         "  - DOMAIN-SUFFIX,steambroadcast.akamaized.net,DIRECT\n"
@@ -217,11 +220,27 @@ def yaml_for(item):
         "  - DOMAIN-SUFFIX,163.com,DIRECT\n"
         "  - DOMAIN-SUFFIX,jd.com,DIRECT\n"
         "  - GEOSITE,CN,DIRECT\n"
-        "  - GEOIP,CN,DIRECT\n\n"
+        "  - GEOIP,CN,DIRECT,no-resolve\n\n"
         "  # 4. 境外/AI/其余所有流量走所选节点 (Vless/Vmess 等)\n"
         "  - MATCH,节点选择\n"
     )
-    return ("port: 7890\nallow-lan: true\nmode: rule\nlog-level: info\nproxies:\n" + "".join(blocks) +
+    # mixed-port 而非 port（兼容 socks5/http）；allow-lan:false 避免订阅默认把代理端口暴露到局域网；
+    # dns 段避免客户端开 fake-ip/enhanced-mode 时没配 DNS 导致解析异常
+    dns_block = (
+        "dns:\n"
+        "  enable: true\n"
+        "  enhanced-mode: fake-ip\n"
+        "  nameserver:\n"
+        "    - https://223.5.5.5/dns-query\n"
+        "    - https://1.1.1.1/dns-query\n"
+        "  fallback:\n"
+        "    - https://1.1.1.1/dns-query\n"
+        "    - https://8.8.8.8/dns-query\n"
+        "  fallback-filter:\n"
+        "    geoip: true\n"
+        "    geoip-code: CN\n"
+    )
+    return ("mixed-port: 7890\nallow-lan: false\nmode: rule\nlog-level: info\n" + dns_block + "proxies:\n" + "".join(blocks) +
             proxy_groups + rules)
 
 def admin_token():

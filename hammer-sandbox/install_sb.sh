@@ -20,10 +20,22 @@ get_latest_version() {
 }
 
 # 检查本地版本 (Check Local Version)
+# 自编译内核默认 constant.Version="unknown"，裸跑 `sing-box version | awk '{print $3}'` 永远拿到 unknown，
+# 导致每次检查都误判「有新版本」重新编译数分钟并重启断流。优先读安装时落盘的版本文件，
+# 其次用 `sing-box version -n`（只输出纯版本号）。
 get_local_version() {
-    if [[ -f "$SB_BINARY_PATH" ]]; then
-        local_version=$("$SB_BINARY_PATH" version | awk 'NR==1 {print $3}')
-        echo "$local_version"
+    local version_file="$SB_CONFIG_DIR/.hammer_version"
+    if [[ -f "$version_file" ]]; then
+        local v=$(tr -d ' \r\nv' < "$version_file")
+        if [[ -n "$v" && "$v" != "unknown" ]]; then
+            echo "$v"
+            return
+        fi
+    fi
+    if [[ -x "$SB_BINARY_PATH" ]]; then
+        local v=$("$SB_BINARY_PATH" version -n 2>/dev/null | head -n1 | tr -d ' \r\nv')
+        [[ "$v" == "unknown" ]] && v=""
+        echo "${v:-unknown}"
     else
         echo "none"
     fi
@@ -80,10 +92,12 @@ install_kernel() {
     tar -xzf "$build_dir/go.tar.gz" -C "$build_dir" || return 1
     cp "${SCRIPT_DIR:-$(pwd)}/hammer_stats.go" "$source_dir/cmd/hammer-stats.go"
     local build_tags="with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_v2ray_api,badlinkname,tfogo_checklinkname0"
-    local build_ldflags="-s -w -X internal/godebug.defaultGODEBUG=multipathtcp=0 -checklinkname=0"
+    # 注入官方版本号（与 sing-box Makefile 一致），否则 constant.Version 是 unknown
+    local build_ldflags="-s -w -X github.com/sagernet/sing-box/constant.Version=${latest_ver} -X internal/godebug.defaultGODEBUG=multipathtcp=0 -checklinkname=0"
     (cd "$source_dir" && CGO_ENABLED=0 "$build_dir/go/bin/go" build -trimpath -tags "$build_tags" -ldflags "$build_ldflags" -o "$build_dir/sing-box" ./cmd/sing-box && CGO_ENABLED=0 "$build_dir/go/bin/go" build -trimpath -tags "$build_tags" -ldflags "$build_ldflags" -o "$build_dir/hammer-stats" ./cmd/hammer-stats.go) || { log_error "自定义内核构建失败。"; return 1; }
     install -m 755 "$build_dir/sing-box" "$SB_BINARY_PATH"
     install -m 755 "$build_dir/hammer-stats" /usr/local/bin/hammer-stats
+    echo "$latest_ver" > "$SB_CONFIG_DIR/.hammer_version"
     rm -rf "$build_dir"
     if systemctl is-active --quiet hammer-sb 2>/dev/null; then
         systemctl restart hammer-sb || { log_error "新内核已安装，但 Sing-Box 重启失败。"; return 1; }

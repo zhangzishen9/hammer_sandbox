@@ -134,13 +134,14 @@ EOF
     # --- 构建 route rules ---
     jq -n '[]' > "$tmp_rules"
 
-    # DNS sniff 优先嗅探
-    jq '. += [{protocol:"dns",action:"sniff"}]' \
+    # 协议嗅探：`{protocol:"dns",action:"sniff"}` 在 sing-box 1.11+ 规则动作模型里是「匹配 DNS 协议条件」，
+    # 嗅探尚未执行时 protocol 恒为空 → 永远匹配不上，导致整条嗅探从未运行。
+    # 正确写法是无条件 action:"sniff"，写在路由规则首位，先于一切域名/分流规则执行。
+    jq '. += [{action:"sniff"}]' \
        "$tmp_rules" > "${tmp_rules}.tmp" && mv "${tmp_rules}.tmp" "$tmp_rules"
 
-    # CN 直连
-    jq '. += [{rule_set:["geosite-cn"],outbound:"direct"},{rule_set:["geoip-cn"],outbound:"direct"}]' \
-       "$tmp_rules" > "${tmp_rules}.tmp" && mv "${tmp_rules}.tmp" "$tmp_rules"
+    # 不在服务端放 CN 直连规则集：本机 final 本来就是 direct，CN 直连由客户端订阅规则负责。
+    # 远程 rule-set 额外增加启动时去 GitHub 拉取失败的启动风险（sing-box 1.11+ 阻塞拉 rule_set）。
 
     # --- 组装完整配置 ---
     jq -n \
@@ -154,10 +155,6 @@ EOF
          outbounds: $outbounds[0],
          route: {
            rules: $rules[0],
-           rule_set: [
-             {type:"remote",tag:"geosite-cn",format:"binary",url:"https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",download_detour:"direct"},
-             {type:"remote",tag:"geoip-cn",format:"binary",url:"https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",download_detour:"direct"}
-           ],
            final:"direct",
            auto_detect_interface:true
          },
@@ -205,10 +202,10 @@ EOF
     echo -e "${blue}======================================${plain}"
     echo -e "${green}--- 节点链接 ---${plain}"
     echo -e "Vless-Reality: ${yellow}vless://$uuid@$c_addr:$c_p1?encryption=none&flow=xtls-rprx-vision&security=reality&sni=apple.com&fp=chrome&pbk=$pub_key&sid=$short_id&type=tcp#大锤-VL${plain}"
-    echo -e "Vmess-WS-TLS:  ${yellow}vmess://$(echo -n "{\"v\":\"2\",\"ps\":\"大锤-VM\",\"add\":\"$c_addr\",\"port\":\"$c_p2\",\"id\":\"$uuid\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"path\":\"/hammer-vm\",\"tls\":\"tls\",\"sni\":\"www.bing.com\",\"alpn\":\"http/1.1\"}" | base64 | tr -d '\n')${plain}"
-    echo -e "Hysteria2:     ${yellow}hysteria2://$uuid@$c_addr:$c_p3?security=tls&sni=www.bing.com&alpn=h3#大锤-HY${plain}"
-    echo -e "Tuic v5:       ${yellow}tuic://$uuid:$uuid@$c_addr:$c_p4?sni=www.bing.com&congestion_control=bbr&alpn=h3#大锤-TC${plain}"
-    echo -e "AnyTLS:        ${yellow}anytls://user:$uuid@$c_addr:$c_p5?sni=www.bing.com#大锤-AN${plain}"
+    echo -e "Vmess-WS-TLS:  ${yellow}vmess://$(echo -n "{\"v\":\"2\",\"ps\":\"大锤-VM\",\"add\":\"$c_addr\",\"port\":\"$c_p2\",\"id\":\"$uuid\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"path\":\"/hammer-vm\",\"tls\":\"tls\",\"sni\":\"www.bing.com\",\"alpn\":\"http/1.1\",\"allowInsecure\":\"1\"}" | base64 | tr -d '\n')${plain}"
+    echo -e "Hysteria2:     ${yellow}hysteria2://$uuid@$c_addr:$c_p3?security=tls&insecure=1&sni=www.bing.com&alpn=h3#大锤-HY${plain}"
+    echo -e "Tuic v5:       ${yellow}tuic://$uuid:$uuid@$c_addr:$c_p4?sni=www.bing.com&insecure=1&congestion_control=bbr&alpn=h3#大锤-TC${plain}"
+    echo -e "AnyTLS:        ${yellow}anytls://$uuid@$c_addr:$c_p5?sni=www.bing.com&insecure=1#大锤-AN${plain}"
     echo -e "${blue}======================================${plain}"
     echo -e "${yellow}下一步: 通过选项7创建WARP池，域名分流和直连节点将自动生效${plain}"
     [[ "$c_addr" != "$pub_ip" ]] && echo -e "客户端地址映射: ${yellow}${c_addr}${plain} (公网IP: ${pub_ip})"
@@ -226,7 +223,7 @@ update_config_with_warp() {
 
     # 0. 询问域名分流策略
     local warp_domains=""
-    local pkg_rec="openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,google.com,googleapis.com,googleusercontent.com,gstatic.com,gemini.google.com,bard.google.com,generativeai.google,proactivebackend-pa.googleapis.com,alkalimakersuite-pa.clients6.google.com,anthropic.com,claude.ai,netflix.com,netflix.net,nflximg.net,nflxvideo.net,disneyplus.com,spotify.com"
+    local pkg_rec="openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,google.com,googleapis.com,googleusercontent.com,gstatic.com,gemini.google.com,proactivebackend-pa.googleapis.com,alkalimakersuite-pa.clients6.google.com,anthropic.com,claude.ai,netflix.com,netflix.net,nflximg.net,nflxvideo.net,disneyplus.com,spotify.com"
     if [[ -f "$DOMAIN_CONF" ]]; then
         warp_domains=$(cat "$DOMAIN_CONF" | tr -d '\n')
         echo -e "当前分流域名: ${yellow}${warp_domains}${plain}"
@@ -267,8 +264,9 @@ update_config_with_warp() {
     # 清理 outbounds (用 map select 避免 jq 语法不稳)
     jq '.outbounds = [.outbounds[] | select((.tag == "Warp-Pool" or (.tag | startswith("warp-"))) | not)]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
-    # 清理旧域名分流规则
-    jq 'del(.route.rules[] | select(.domain? or .domain_suffix?))' \
+    # 清理旧 WARP 域名分流规则：只删本模块管理的规则（.outbound == "Warp-Pool"），
+    # 不能按 .domain? 全删——会把 sniff/DNS 或其他用户自定义域名规则一并抹掉
+    jq '.route.rules = [.route.rules[]? | select((.outbound? // "") != "Warp-Pool")]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     # 3. 合并 WARP endpoints
@@ -285,19 +283,26 @@ update_config_with_warp() {
     jq '.outbounds += [{type:"selector",tag:"Warp-Pool",outbounds:["warp-pool-1"]}]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
-    # 5. 更新路由分流规则 (关键：移除可能阻断域名分流的全局入站规则)
-    jq 'del(.route.rules[] | select(.inbound?))' \
+    # 5. 清理旧的全局入站走 WARP 规则（只清指向 Warp-Pool 的入站规则，保留其它入站策略）
+    jq '.route.rules = [.route.rules[]? | select(((.outbound? // "") != "Warp-Pool") or ((.inbound? // null) == null))]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
+    # 保证 sniff 规则始终在首位（旧配置升级上来时可能还是坏的 protocol:dns 规则）
+    jq '
+      .route.rules = (
+        [{action:"sniff"}] +
+        [.route.rules[]? | select((.action? != "sniff") and ((.protocol? // "") != "dns")) and ((.protocol? // "") != "dns")]
+      )
+    ' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
+
     if [[ -n "$warp_domains" ]]; then
-        # 存在分流域名：指定域名及后缀走 Warp-Pool，同时包含 cloudflare-dns.com 便于状态与出口检测
-        # 其他所有流量由于 final:"direct" 自动走 VPS 原生直连
+        # 存在分流域名：domain_suffix 已覆盖主域与子域，不必再叠一份完全重复的 domain 列表
         local domain_json=$(echo "$warp_domains,cloudflare-dns.com" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
         jq --argjson domains "$domain_json" \
-           '.route.rules += [{domain:$domains,outbound:"Warp-Pool"},{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
+           '.route.rules += [{domain_suffix:$domains,outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     else
-        # 留空未配置分流域名：设置全局入站走 Warp-Pool
+        # 留空未配置分流域名：设置全部公网入站走 Warp-Pool
         jq '.route.rules += [{inbound:["in-vl","in-vm","in-hy","in-tc","in-an","in-mixed"],outbound:"Warp-Pool"}]' \
            "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
     fi

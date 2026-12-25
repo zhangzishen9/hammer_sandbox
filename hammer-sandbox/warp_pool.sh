@@ -338,11 +338,11 @@ disable_warp() {
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     # 3. 清理所有目标为 Warp-Pool 的 route rules，以及旧 domain 规则，以及可能残留的入站限制
-    jq '.route.rules = [.route.rules[] | select(.outbound != "Warp-Pool" and (.domain? | not))]' \
+    jq '.route.rules = [.route.rules[]? | select((.outbound? // "") != "Warp-Pool")]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     # 4. 确保混合端口与协议默认直连
-    jq 'del(.route.rules[] | select(.inbound?))' \
+    jq '.route.rules = [{action:"sniff"}] + [.route.rules[]? | select((.action? != "sniff") and ((.protocol? // "") != "dns"))]' \
        "$config" > "${config}.tmp" && mv "${config}.tmp" "$config"
 
     # 5. 清理本地缓存
