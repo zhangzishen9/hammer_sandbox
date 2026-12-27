@@ -331,3 +331,66 @@ enable_bbr() {
         log_warn "BBR 未生效，当前拥塞算法: ${result:-N/A}，请检查内核版本 (需 >= 4.9)"
     fi
 }
+
+# ==================== TCP MSS 钳制 ====================
+# 部分回程线路（如 RackNerd LA → 中国移动）会丢弃 >1280 字节的包：服务端按默认 MTU 1500 发出
+# 1440 字节 TCP 段，客户端收不到 → TLS 握手超时（节点显示超时）。把 SYN/SYN-ACK 的 MSS 统一改成
+# 1240（1280 − 40），双方都只发小段即可正常。用 systemd 服务持久化，重启后自动生效。
+MSS_CLAMP_VALUE="${HAMMER_MSS_CLAMP:-1240}"
+MSS_SERVICE_FILE="/etc/systemd/system/hammer-mss.service"
+
+apply_mss_clamp_now() {
+    local mss="${HAMMER_MSS_CLAMP:-1240}"
+    local chain
+    for chain in OUTPUT FORWARD POSTROUTING; do
+        if ! iptables -t mangle -C "$chain" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$mss" 2>/dev/null; then
+            iptables -t mangle -A "$chain" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$mss"
+        fi
+    done
+}
+
+enable_mss_clamp() {
+    log_info "正在设置 TCP MSS 钳制 (MSS=${MSS_CLAMP_VALUE})..."
+    if ! command -v iptables >/dev/null 2>&1; then
+        log_warn "未找到 iptables，跳过 MSS 钳制。"
+        return 1
+    fi
+
+    apply_mss_clamp_now
+
+    cat > "$MSS_SERVICE_FILE" <<UNIT
+[Unit]
+Description=Hammer sandbox TCP MSS clamp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for c in OUTPUT FORWARD POSTROUTING; do iptables -t mangle -C \$c -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss ${MSS_CLAMP_VALUE} 2>/dev/null || iptables -t mangle -A \$c -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss ${MSS_CLAMP_VALUE}; done'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable hammer-mss >/dev/null 2>&1
+
+    local n=$(iptables -t mangle -S 2>/dev/null | grep -c "TCPMSS --set-mss ${MSS_CLAMP_VALUE}")
+    if [[ "$n" -gt 0 ]]; then
+        log_info "MSS 钳制已生效 (${n} 条规则)。"
+    else
+        log_warn "MSS 钳制规则未生效，请检查 iptables 权限。"
+    fi
+}
+
+disable_mss_clamp() {
+    local mss="${HAMMER_MSS_CLAMP:-1240}"
+    local chain
+    for chain in OUTPUT FORWARD POSTROUTING; do
+        iptables -t mangle -D "$chain" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$mss" 2>/dev/null || true
+    done
+    systemctl disable --now hammer-mss >/dev/null 2>&1 || true
+    rm -f "$MSS_SERVICE_FILE"
+    systemctl daemon-reload 2>/dev/null || true
+    log_info "TCP MSS 钳制已移除。"
+}

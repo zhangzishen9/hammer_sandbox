@@ -138,6 +138,8 @@ EOF
     ln -sf "$(pwd)/menu.sh" /usr/bin/sb 2>/dev/null
     ln -sf "$(pwd)/menu.sh" /usr/bin/dc 2>/dev/null
     
+    enable_mss_clamp
+
     log_info "大锤sand-box 服务已就绪。您之后可以直接输入 'sb' 或 'dc' 呼出菜单。"
 }
 
@@ -151,6 +153,7 @@ uninstall_sb() {
     systemctl disable --now hammer-sub >/dev/null 2>&1
     rm -f /etc/systemd/system/hammer-sb.service
     rm -f /etc/systemd/system/hammer-sub.service
+    disable_mss_clamp
     systemctl daemon-reload
     
     # 2. 清理二进制文件与配置

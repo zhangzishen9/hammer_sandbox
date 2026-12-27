@@ -463,6 +463,7 @@ menu_system() {
         echo -e "${yellow} 2.${plain} 更新/切换 Sing-box 内核版本"
         echo -e "${yellow} 3.${plain} 查看 Sing-box 运行日志"
         echo -e "${yellow} 4.${plain} 启动/重启只读订阅服务"
+        echo -e "${yellow} 5.${plain} 开启/重置 TCP MSS 钳制 (1240)"
         echo -e "${yellow} 0.${plain} 返回上层"
         read -p "请选择: " c
         case $c in
@@ -470,6 +471,7 @@ menu_system() {
             2) install_kernel; setup_service; read -p "按回车继续..." ;;
             3) journalctl -u hammer-sb -f -n 20 ;;
             4) install_subscription_service; read -p "按回车继续..." ;;
+            5) enable_mss_clamp; read -p "按回车继续..." ;;
             0) return ;;
         esac
     done
