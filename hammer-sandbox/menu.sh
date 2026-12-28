@@ -166,6 +166,8 @@ menu_config() {
                [[ -n "$new_tc" ]] && jq --arg p "$new_tc" '(.inbounds[] | select(.tag=="in-tc")).listen_port = ($p|tonumber)' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config" && sed -i "s/^TC=.*/TC=$new_tc/" /etc/hammer-sb/ports.conf
                [[ -n "$new_an" ]] && jq --arg p "$new_an" '(.inbounds[] | select(.tag=="in-an")).listen_port = ($p|tonumber)' "$config" > "${config}.tmp" && mv "${config}.tmp" "$config" && sed -i "s/^AN=.*/AN=$new_an/" /etc/hammer-sb/ports.conf
                systemctl reload hammer-sb 2>/dev/null || systemctl start hammer-sb
+               # 开了端口跳跃的话，REDIRECT 目标端口要跟着新 HY 端口刷新
+               if grep -q '^HY_HOP=' /etc/hammer-sb/ports.conf 2>/dev/null; then apply_port_hop_now; fi
                log_info "端口已更新并重载。"
                read -p "按回车继续..." ;;
             2) # 更换 UUID
@@ -464,6 +466,7 @@ menu_system() {
         echo -e "${yellow} 3.${plain} 查看 Sing-box 运行日志"
         echo -e "${yellow} 4.${plain} 启动/重启只读订阅服务"
         echo -e "${yellow} 5.${plain} 开启/重置 TCP MSS 钳制 (1240)"
+        echo -e "${yellow} 6.${plain} 开启/重置 Hysteria2 端口跳跃 (UDP 20000-30000)"
         echo -e "${yellow} 0.${plain} 返回上层"
         read -p "请选择: " c
         case $c in
@@ -472,6 +475,7 @@ menu_system() {
             3) journalctl -u hammer-sb -f -n 20 ;;
             4) install_subscription_service; read -p "按回车继续..." ;;
             5) enable_mss_clamp; read -p "按回车继续..." ;;
+            6) enable_port_hop; read -p "按回车继续..." ;;
             0) return ;;
         esac
     done

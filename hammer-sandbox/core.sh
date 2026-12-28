@@ -394,3 +394,100 @@ disable_mss_clamp() {
     systemctl daemon-reload 2>/dev/null || true
     log_info "TCP MSS 钳制已移除。"
 }
+
+# ==================== Hysteria2 端口跳跃 (Port Hopping) ====================
+# 运营商对单个 UDP 端口限速/封锁时，客户端每条连接在端口范围内随机换端口重连
+# （mihomo 的 hysteria2 节点支持 ports 字段，如 "20000-30000"）。
+# 服务端 sing-box 只监听一个真实端口，这里用 iptables nat REDIRECT 把整个 UDP 端口的
+# 入站包转到 HY 实际监听端口。范围写在 ports.conf 的 HY_HOP=起始-结束，
+# subscription_manager.py 生成订阅时会读它，给 hy 节点补上 ports 字段。
+HOP_SERVICE_FILE="/etc/systemd/system/hammer-hop.service"
+HOP_DEFAULT_RANGE="20000-30000"
+
+get_hop_range() {
+    local r=$(grep '^HY_HOP=' "$PORTS_CONF" 2>/dev/null | cut -d= -f2)
+    [[ -z "$r" ]] && r="$HOP_DEFAULT_RANGE"
+    echo "$r"
+}
+
+get_hy_port() {
+    local p=$(grep '^HY=' "$PORTS_CONF" 2>/dev/null | cut -d= -f2)
+    if [[ -z "$p" && -f "$SB_CONFIG_DIR/config.json" ]]; then
+        p=$(jq -r '.inbounds[] | select(.tag=="in-hy") | .listen_port' "$SB_CONFIG_DIR/config.json" 2>/dev/null)
+    fi
+    echo "$p"
+}
+
+apply_port_hop_now() {
+    local hy=$(get_hy_port)
+    local range=$(get_hop_range | tr '-' ':')
+    if [[ -z "$hy" ]]; then
+        log_warn "未找到 Hysteria2 端口，跳过端口跳跃。"
+        return 1
+    fi
+    if ! iptables -t nat -C PREROUTING -p udp --dport "$range" -j REDIRECT --to-ports "$hy" 2>/dev/null; then
+        iptables -t nat -A PREROUTING -p udp --dport "$range" -j REDIRECT --to-ports "$hy"
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        ip6tables -t nat -C PREROUTING -p udp --dport "$range" -j REDIRECT --to-ports "$hy" 2>/dev/null || \
+            ip6tables -t nat -A PREROUTING -p udp --dport "$range" -j REDIRECT --to-ports "$hy" 2>/dev/null || true
+    fi
+    # ufw 开着且默认 DROP 时放行整个 UDP 范围（REDIRECT 后 INPUT 看到的是目标端口，通常已放行，这里兜底）
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw allow "$range/udp" >/dev/null 2>&1 || true
+    fi
+}
+
+enable_port_hop() {
+    log_info "正在设置 Hysteria2 端口跳跃 (UDP $(get_hop_range))..."
+    if ! command -v iptables >/dev/null 2>&1; then
+        log_warn "未找到 iptables，跳过端口跳跃。"
+        return 1
+    fi
+    if [[ -f "$PORTS_CONF" ]]; then
+        sed -i '/^HY_HOP=/d' "$PORTS_CONF"
+        echo "HY_HOP=$(get_hop_range)" >> "$PORTS_CONF"
+    fi
+    apply_port_hop_now
+
+    cat > "$HOP_SERVICE_FILE" <<UNIT
+[Unit]
+Description=Hammer sandbox Hysteria2 port hopping
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'HY=\$(grep "^HY=" /etc/hammer-sb/ports.conf 2>/dev/null | cut -d= -f2); R=\$(grep "^HY_HOP=" /etc/hammer-sb/ports.conf 2>/dev/null | cut -d= -f2); R=\${R:-${HOP_DEFAULT_RANGE}}; R=\$(echo \$R | tr "-" ":"); [ -z "\$HY" ] && exit 0; iptables -t nat -C PREROUTING -p udp --dport \$R -j REDIRECT --to-ports \$HY 2>/dev/null || iptables -t nat -A PREROUTING -p udp --dport \$R -j REDIRECT --to-ports \$HY; if command -v ip6tables >/dev/null 2>&1; then ip6tables -t nat -C PREROUTING -p udp --dport \$R -j REDIRECT --to-ports \$HY 2>/dev/null || ip6tables -t nat -A PREROUTING -p udp --dport \$R -j REDIRECT --to-ports \$HY 2>/dev/null || true; fi'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable hammer-hop >/dev/null 2>&1
+
+    local n=$(iptables -t nat -S 2>/dev/null | grep -c "REDIRECT --to-ports $(get_hy_port)")
+    if [[ "$n" -gt 0 ]]; then
+        log_info "端口跳跃已生效: UDP $(get_hop_range) -> $(get_hy_port) (${n} 条规则)。"
+    else
+        log_warn "端口跳跃规则未生效，请检查 iptables 权限。"
+    fi
+}
+
+disable_port_hop() {
+    local hy=$(get_hy_port)
+    local range=$(get_hop_range | tr '-' ':')
+    iptables -t nat -D PREROUTING -p udp --dport "$range" -j REDIRECT --to-ports "$hy" 2>/dev/null || true
+    if command -v ip6tables >/dev/null 2>&1; then
+        ip6tables -t nat -D PREROUTING -p udp --dport "$range" -j REDIRECT --to-ports "$hy" 2>/dev/null || true
+    fi
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw delete allow "$range/udp" >/dev/null 2>&1 || true
+    fi
+    sed -i '/^HY_HOP=/d' "$PORTS_CONF" 2>/dev/null || true
+    systemctl disable --now hammer-hop >/dev/null 2>&1 || true
+    rm -f "$HOP_SERVICE_FILE"
+    systemctl daemon-reload 2>/dev/null || true
+    log_info "Hysteria2 端口跳跃已移除。"
+}

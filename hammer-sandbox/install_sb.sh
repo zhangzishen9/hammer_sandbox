@@ -139,6 +139,7 @@ EOF
     ln -sf "$(pwd)/menu.sh" /usr/bin/dc 2>/dev/null
     
     enable_mss_clamp
+    enable_port_hop
 
     log_info "大锤sand-box 服务已就绪。您之后可以直接输入 'sb' 或 'dc' 呼出菜单。"
 }
@@ -154,6 +155,7 @@ uninstall_sb() {
     rm -f /etc/systemd/system/hammer-sb.service
     rm -f /etc/systemd/system/hammer-sub.service
     disable_mss_clamp
+    disable_port_hop
     systemctl daemon-reload
     
     # 2. 清理二进制文件与配置

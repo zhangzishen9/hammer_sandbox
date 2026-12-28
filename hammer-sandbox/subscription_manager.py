@@ -136,6 +136,19 @@ def reconcile(collect=True):
         save_db(items)
         if config != original: subprocess.run(["systemctl", "reload", "hammer-sb"], check=True)
 
+def hop_ports():
+    """端口跳跃范围：core.sh enable_port_hop 写进 ports.conf 的 HY_HOP=起始-结束。"""
+    try:
+        with open(f"{ROOT}/ports.conf", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("HY_HOP="):
+                    r = line.split("=", 1)[1].strip()
+                    if r: return r
+    except OSError:
+        pass
+    return ""
+
+
 def yaml_for(item):
     addr, cred = item["server"], item["credential"]
     config = json.load(open(CONFIG, encoding="utf-8"))
@@ -163,7 +176,11 @@ def yaml_for(item):
             hy_bw = ""
             if item.get("hy_up"): hy_bw += f"    up: {item['hy_up']}\n"
             if item.get("hy_down"): hy_bw += f"    down: {item['hy_down']}\n"
-            block = common + f"    type: hysteria2\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    alpn:\n      - h3\n" + hy_bw
+            # 端口跳跃：服务端 core.sh enable_port_hop 写了 HY_HOP 范围时，客户端每条连接在范围内随机端口
+            hy_hop = ""
+            hr = hop_ports()
+            if hr: hy_hop = f"    ports: {hr}\n"
+            block = common + f"    type: hysteria2\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    alpn:\n      - h3\n" + hy_bw + hy_hop
         elif p == "tc": block = common + f"    type: tuic\n    uuid: {cred}\n    password: {cred}\n    udp: true\n    reduce-rtt: true\n    udp-relay-mode: native\n    sni: www.bing.com\n    skip-cert-verify: true\n    congestion-controller: bbr\n    alpn:\n      - h3\n"
         else: block = common + f"    type: anytls\n    password: {cred}\n    udp: true\n    sni: www.bing.com\n    skip-cert-verify: true\n"
         blocks.append(block)
