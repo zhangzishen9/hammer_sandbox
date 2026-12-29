@@ -168,8 +168,10 @@ def yaml_for(item):
         common = f"  - name: {name}\n    server: {addr}\n    port: {port}\n"
         if p == "vl": block = common + f"    type: vless\n    uuid: {cred}\n    network: tcp\n    udp: true\n    tls: true\n    flow: xtls-rprx-vision\n    servername: {reality_sni}\n    reality-opts:\n      public-key: {pub}\n      short-id: {item['short_id']}\n    client-fingerprint: chrome\n"
         elif p == "vm":
-            vm_tls_block = f"    tls: true\n    servername: {vm_sni}\n    skip-cert-verify: true\n" if vm_tls else ""
-            block = common + f"    type: vmess\n    uuid: {cred}\n    alterId: 0\n    cipher: auto\n    udp: true\n    packet-encoding: xudp\n    network: ws\n    ws-opts:\n      path: {vm_path}\n" + vm_tls_block
+            # 服务端 in-vm 的 ws transport 配了 early_data_header_name: Sec-WebSocket-Protocol（0-RTT），
+            # 客户端要同时声明 max-early-data 才会把首包塞进 Upgrade 请求；CDN 克隆节点继承 ws-opts 同样生效。
+            vm_tls_block = f"    tls: true\n    servername: {vm_sni}\n    skip-cert-verify: true\n    alpn:\n      - http/1.1\n    client-fingerprint: chrome\n" if vm_tls else ""
+            block = common + f"    type: vmess\n    uuid: {cred}\n    alterId: 0\n    cipher: auto\n    udp: true\n    packet-encoding: xudp\n    network: ws\n    ws-opts:\n      path: {vm_path}\n      max-early-data: 2048\n      early-data-header-name: Sec-WebSocket-Protocol\n" + vm_tls_block
         elif p == "hy":
             # hy_up / hy_down 是可选的每订阅带宽声明（写进 subscriptions.json），客户端见到后会启用
             # Hysteria2 的 Brutal 拥塞控制（丢包线路上比默认 BBR 更能顶）；不填就不输出，保持原样。
@@ -182,7 +184,7 @@ def yaml_for(item):
             if hr: hy_hop = f"    ports: {hr}\n"
             block = common + f"    type: hysteria2\n    password: {cred}\n    sni: www.bing.com\n    skip-cert-verify: true\n    alpn:\n      - h3\n" + hy_bw + hy_hop
         elif p == "tc": block = common + f"    type: tuic\n    uuid: {cred}\n    password: {cred}\n    udp: true\n    reduce-rtt: true\n    udp-relay-mode: native\n    sni: www.bing.com\n    skip-cert-verify: true\n    congestion-controller: bbr\n    alpn:\n      - h3\n"
-        else: block = common + f"    type: anytls\n    password: {cred}\n    udp: true\n    sni: www.bing.com\n    skip-cert-verify: true\n"
+        else: block = common + f"    type: anytls\n    password: {cred}\n    udp: true\n    sni: www.bing.com\n    skip-cert-verify: true\n    client-fingerprint: chrome\n"
         blocks.append(block)
     entries = "".join(f"      - {n}\n" for n in names)
     proxy_groups = (
