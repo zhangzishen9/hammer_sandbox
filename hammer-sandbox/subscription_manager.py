@@ -199,9 +199,10 @@ def yaml_for(item):
         "    url: https://www.gstatic.com/generate_204\n"
         "    interval: 300\n"
         # lazy:false — 内核启动/重载即测速，订阅自动刷新后几秒内卡片就有延迟数字；
-        # tolerance:50 — 延迟差距在 50ms 内不切换，避免节点间来回抖动
+        # tolerance:150 — 同机各协议延迟差在 150ms 内不切换；50ms 时跨洋 RTT 抖动
+        # （约 160ms ± 20~30ms）会让 VL/VM 每 2 分钟来回切，旧连接虽不断但新连接反复换出口
         "    lazy: false\n"
-        "    tolerance: 50\n"
+        "    tolerance: 150\n"
         "    proxies:\n" + entries
     )
 
